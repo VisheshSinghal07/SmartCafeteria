@@ -5,7 +5,7 @@ import { prisma } from '../../config/db';
  * Adds who cancelled each cancelled order, and why. Read from the audit log, which already records
  * every status change, so the orders table needs no new columns.
  */
-export const withCancellation = async <T extends { id: string; userId: string; status: OrderStatus }>(orders: T[]) => {
+export const withCancellation = async <T extends { id: string; userId: string | null; status: OrderStatus }>(orders: T[]) => {
   const ids = orders.filter(o => o.status === OrderStatus.CANCELLED).map(o => o.id);
   if (ids.length === 0) return orders;
 
@@ -20,7 +20,7 @@ export const withCancellation = async <T extends { id: string; userId: string; s
     if (!entry) return order;
     return {
       ...order,
-      cancelledBy: entry.actorId === order.userId ? ('CUSTOMER' as const) : ('COUNTER' as const),
+      cancelledBy: order.userId !== null && entry.actorId === order.userId ? ('CUSTOMER' as const) : ('COUNTER' as const),
       cancelReason: (entry.metadata as { reason?: string }).reason,
     };
   });

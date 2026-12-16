@@ -1,5 +1,5 @@
 import { prisma } from '../../config/db';
-import { MenuCategory, OrderStatus, OrderType, Prisma, Role } from '@prisma/client';
+import { CounterPaymentMethod, MenuCategory, OrderSource, OrderStatus, OrderType, Prisma, Role } from '@prisma/client';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../utils/errors';
 import { settingsService } from '../settings/settings.service';
 import { emitMenuChanged, emitReviewsChanged } from './cafeteria.events';
@@ -14,6 +14,22 @@ const orderInclude = {
   user: { select: { id: true, name: true, email: true, phone: true } },
   orderItems: { include: { menuItem: true } },
 } as const;
+
+interface OrderInput {
+  orderType: OrderType;
+  tableNumber?: string;
+  pickupTime?: string;
+  note?: string;
+  offerCode?: string;
+  items: Array<{ menuItemId: string; quantity: number }>;
+}
+
+type CounterOrderInput = Omit<OrderInput, 'orderType' | 'tableNumber' | 'pickupTime' | 'offerCode'> & {
+  requestId: string;
+  paymentMethod: CounterPaymentMethod;
+  callNumber?: number;
+  cashReceivedPaise?: number;
+};
 
 // Optional nutrition facts and extra photos, shared by create and update.
 export interface MenuItemDetails {
@@ -211,6 +227,7 @@ export class CafeteriaService {
     userId?: string;
     status?: OrderStatus;
     activeOnly?: boolean;
+    history?: boolean;
     search?: string;
     from?: string;
     to?: string;
@@ -224,6 +241,7 @@ export class CafeteriaService {
           ? params.status
           : { in: params.activeOnly ? ORDER_FLOW.filter(s => s !== OrderStatus.COLLECTED) : [OrderStatus.COLLECTED, OrderStatus.CANCELLED] },
     };
+    if (params.history) where.AND = { status: { not: OrderStatus.PLACED } };
 
     if (params.from || params.to) {
       where.createdAt = {
@@ -244,7 +262,7 @@ export class CafeteriaService {
     }
 
     const [orders, total] = await prisma.$transaction([
-      prisma.order.findMany({ where, include: orderInclude, orderBy: { createdAt: 'desc' }, skip: params.skip, take: params.take }),
+      prisma.order.findMany({ where, include: orderInclude, orderBy: [{ createdAt: 'desc' }, { orderNumber: 'desc' }], skip: params.skip, take: params.take }),
       prisma.order.count({ where }),
     ]);
     return { orders, total };
@@ -277,17 +295,29 @@ export class CafeteriaService {
     return order;
   }
 
-  async createOrder(
-    userId: string,
-    data: {
-      orderType: OrderType;
-      tableNumber?: string;
-      pickupTime?: string;
-      note?: string;
-      offerCode?: string;
-      items: Array<{ menuItemId: string; quantity: number }>;
+  async createCounterOrder(actorId: string, data: CounterOrderInput) {
+    const where = { id: data.requestId, source: OrderSource.COUNTER };
+    const existing = await prisma.order.findUnique({ where, include: orderInclude });
+    if (existing) return existing;
+
+    try {
+      return await this.createOrder(actorId, { ...data, orderType: OrderType.DINE_IN, tableNumber: undefined }, data);
+    } catch (error) {
+      // A concurrent submission may have committed this bill while this request was in flight.
+      const saved = await prisma.order.findUnique({ where, include: orderInclude });
+      if (saved) return saved;
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' && data.callNumber !== undefined) {
+        const existingCall = await prisma.order.findFirst({
+          where: { callNumber: data.callNumber, status: { notIn: [OrderStatus.COLLECTED, OrderStatus.CANCELLED] } },
+          select: { id: true },
+        });
+        if (existingCall) throw new ConflictError(`Call number ${data.callNumber} is already in use. Pick another number.`);
+      }
+      throw error;
     }
-  ) {
+  }
+
+  async createOrder(actorId: string, data: OrderInput, counter?: Pick<CounterOrderInput, 'requestId' | 'paymentMethod' | 'callNumber' | 'cashReceivedPaise'>) {
     const { cafeteriaOpensAt: opensAt, cafeteriaClosesAt: closesAt } = await settingsService.getAll();
     if (!isWithinOpeningHours(new Date(), opensAt || undefined, closesAt || undefined)) {
       throw new BadRequestError(`The kitchen is closed right now — it's open ${opensAt}–${closesAt}`);
@@ -347,14 +377,16 @@ export class CafeteriaService {
         const claimed = await tx.$executeRaw`
           UPDATE menu_items
           SET stock = stock - ${line.quantity},
-              is_available = CASE WHEN stock - ${line.quantity} = 0 THEN false ELSE is_available END
-          WHERE id = ${line.menuItemId} AND stock IS NOT NULL AND stock >= ${line.quantity}
+              is_available = stock IS NULL OR stock - ${line.quantity} > 0
+          WHERE id = ${line.menuItemId} AND is_available AND NOT is_archived
+            AND (stock IS NULL OR stock >= ${line.quantity})
         `;
         if (claimed === 0) {
           const current = await tx.menuItem.findUnique({ where: { id: line.menuItemId } });
-          if (current && current.stock !== null) {
+          if (current && current.stock !== null && current.stock < line.quantity) {
             throw new BadRequestError(`Only ${current.stock} left of ${current.name}`);
           }
+          throw new BadRequestError(`${current?.name ?? 'A selected item'} is currently unavailable`);
         }
       }
 
@@ -387,10 +419,19 @@ export class CafeteriaService {
       }
 
       const totalAmount = Math.max(0, subtotal - discountAmount);
+      if (counter?.paymentMethod === CounterPaymentMethod.CASH &&
+          (counter.cashReceivedPaise ?? -1) < Math.round(totalAmount * 100)) {
+        throw new BadRequestError('Cash received must cover the bill total');
+      }
 
       const created = await tx.order.create({
         data: {
-          userId,
+          id: counter?.requestId,
+          userId: counter ? null : actorId,
+          source: counter ? OrderSource.COUNTER : OrderSource.ONLINE,
+          paymentMethod: counter?.paymentMethod,
+          cashReceivedPaise: counter?.cashReceivedPaise,
+          callNumber: counter?.callNumber,
           orderType: data.orderType,
           tableNumber: data.orderType === OrderType.DINE_IN ? data.tableNumber?.trim() || undefined : undefined,
           orderToken: '', // placeholder, set below once orderNumber is known
@@ -399,7 +440,7 @@ export class CafeteriaService {
           totalAmount,
           pickupTime: data.pickupTime ? new Date(data.pickupTime) : undefined,
           note: data.note,
-          status: OrderStatus.PLACED,
+          status: counter ? OrderStatus.PREPARING : OrderStatus.PLACED,
           orderItems: { create: orderItemData },
         },
       });
@@ -419,33 +460,43 @@ export class CafeteriaService {
       const io = getSocketIO();
       io.to('cafeteria-staff').emit('order:new', order);
       // The customer's other devices should show the new order too.
-      io.to(`user-${order.userId}`).emit('order:new', order);
+      if (order.userId) io.to(`user-${order.userId}`).emit('order:new', order);
     } catch {
       /* socket layer not initialized (e.g. tests) */
     }
     // The order is already saved, so the customer doesn't wait for staff alerts or the audit entry.
     await afterResponse(async () => {
-      await notifyRoles([Role.CAFETERIA_STAFF, Role.ADMIN], {
-        type: 'ORDER',
-        title: 'New order',
-        body: `${order.orderToken} — ${order.orderItems.length} item(s)`,
-        data: { orderId: order.id },
-      });
-      await recordAudit({
-        actorId: userId,
-        action: 'cafeteria_order.create',
-        targetType: 'Order',
-        targetId: order.id,
-        metadata: { orderNumber: order.orderNumber, status: order.status },
-      });
+      await Promise.all([
+        notifyRoles([Role.CAFETERIA_STAFF, Role.ADMIN], {
+          type: 'ORDER',
+          title: 'New order',
+          body: `${order.orderToken} — ${order.orderItems.length} item(s)`,
+          data: { orderId: order.id },
+        }),
+        recordAudit({
+          actorId,
+          action: 'cafeteria_order.create',
+          targetType: 'Order',
+          targetId: order.id,
+          metadata: { orderNumber: order.orderNumber, status: order.status, source: order.source },
+        }),
+      ]);
     });
 
     return order;
   }
 
-  async updateOrderStatus(id: string, status: OrderStatus, actor: { userId: string; role: Role }, tokenVerified = false, reason?: string) {
+  async updateOrderStatus(
+    id: string,
+    status: OrderStatus,
+    actor: { userId: string; role: Role },
+    { tokenVerified = false, reason, expectedStatus }: { tokenVerified?: boolean; reason?: string; expectedStatus?: OrderStatus } = {}
+  ) {
     const order = await prisma.order.findUnique({ where: { id } });
     if (!order) throw new NotFoundError('Order not found');
+    if (expectedStatus && order.status !== expectedStatus) {
+      throw new ConflictError('This order was just updated by someone else — refresh and try again');
+    }
 
     const isOwner = order.userId === actor.userId;
     const isStaff = actor.role === Role.CAFETERIA_STAFF || actor.role === Role.ADMIN;
@@ -522,7 +573,7 @@ export class CafeteriaService {
     try {
       const io = getSocketIO();
       io.to(`order-${updated.id}`).emit('order:status_updated', updated);
-      io.to(`user-${updated.userId}`).emit('order:status_updated', updated);
+      if (updated.userId) io.to(`user-${updated.userId}`).emit('order:status_updated', updated);
       io.to('cafeteria-staff').emit('order:status_updated', updated);
     } catch {
       /* socket layer not initialized (e.g. tests) */
@@ -530,7 +581,7 @@ export class CafeteriaService {
 
     await afterResponse(async () => {
       // Don't tell people about a cancellation they just made themselves.
-      if (!(status === OrderStatus.CANCELLED && actor.userId === updated.userId)) {
+      if (updated.userId && !(status === OrderStatus.CANCELLED && actor.userId === updated.userId)) {
         await notifyUser({
           userId: updated.userId,
           type: 'ORDER',
@@ -558,16 +609,22 @@ export class CafeteriaService {
   async collectOrder(id: string, proof: { pin?: string; orderToken?: string }, actor: { userId: string; role: Role }) {
     const order = await prisma.order.findUnique({ where: { id }, include: { user: { select: { role: true } } } });
     if (!order) throw new NotFoundError('Order not found');
-    // Orders taken at the counter belong to the staff member who entered them; the customer has only the token.
-    const counterOrder = order.user.role === Role.CAFETERIA_STAFF || order.user.role === Role.ADMIN;
-    const tokenMatches = counterOrder && proof.orderToken?.toUpperCase() === order.orderToken.toUpperCase();
-    if (!tokenMatches && proof.pin !== pickupPin(order.id)) {
-      throw new ConflictError(counterOrder ? 'That doesn’t match this order' : 'Wrong PIN for this order');
+    const token = proof.orderToken?.toUpperCase();
+    const tokenMatches = token === order.orderToken.toUpperCase();
+    if (order.source === OrderSource.COUNTER) {
+      const callMatches = order.callNumber !== null && order.callNumber.toString() === token;
+      if (!tokenMatches && !callMatches) throw new ConflictError('Order token or call number does not match');
+    } else {
+      // Keep token handoff for older orders placed using a staff account.
+      const staffOwned = order.user?.role === Role.CAFETERIA_STAFF || order.user?.role === Role.ADMIN;
+      if (!(staffOwned && tokenMatches) && proof.pin !== pickupPin(order.id)) {
+        throw new ConflictError(staffOwned ? 'That doesn’t match this order' : 'Wrong PIN for this order');
+      }
     }
     if (order.status !== OrderStatus.READY) {
       throw new ConflictError('Only ready orders can be collected');
     }
-    return this.updateOrderStatus(id, OrderStatus.COLLECTED, actor, true);
+    return this.updateOrderStatus(id, OrderStatus.COLLECTED, actor, { tokenVerified: true });
   }
 
   // Reviews

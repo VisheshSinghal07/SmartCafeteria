@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChefHat, Plus, Search, Soup, Star } from 'lucide-react';
+import { ChefHat, Plus, Printer, Search, Soup, Star } from 'lucide-react';
 import { cafeteriaService, MenuItemInput, OrderSearch } from '../services/cafeteria.service';
 import { REALTIME_EVENTS } from '../services/socket';
 import { CafeteriaStats, CampusSettings, MenuCategory, MenuItem, MenuReview, Order, OrderStatus } from '../types';
@@ -15,13 +15,17 @@ import { EmptyState, PageHeader, Skeleton, SkeletonRows } from '../components/ui
 import { toast } from '../components/ui/Toast';
 import { orderLabel, orderNextAction, orderTone } from '../lib/status';
 import { cn, formatCurrency, formatDate, formatTime, getErrorMessage, humanize, timeAgo } from '../lib/utils';
+import { CafeteriaCounter } from '../components/CafeteriaCounter';
+import { RecentCafeteriaOrders } from '../components/RecentCafeteriaOrders';
+import { printKitchenReceipt } from '../lib/kitchenReceipt';
 
-type Section = 'live' | 'history' | 'menu';
+type Section = 'live' | 'counter' | 'history' | 'menu';
 
 const categories: MenuCategory[] = ['BREAKFAST', 'LUNCH', 'SNACKS', 'BEVERAGES', 'DESSERTS', 'SPECIAL'];
 
 const columns: { title: string; statuses: OrderStatus[]; empty: string }[] = [
-  { title: 'New', statuses: ['PLACED', 'ACCEPTED'], empty: 'New orders land here.' },
+  { title: 'Needs approval', statuses: ['PLACED'], empty: 'No online orders awaiting approval.' },
+  { title: 'Accepted', statuses: ['ACCEPTED'], empty: 'No orders waiting for the kitchen.' },
   { title: 'Preparing', statuses: ['PREPARING'], empty: 'Nothing on the stove.' },
   { title: 'Ready', statuses: ['READY'], empty: 'Nothing waiting at the counter.' },
 ];
@@ -125,6 +129,10 @@ const VegMark: React.FC<{ isVeg: boolean }> = ({ isVeg }) => (
 export const CafeteriaPage: React.FC = () => {
   const [section, setSection] = useState<Section>('live');
   const [orders, setOrders] = useState<Order[]>([]);
+  const [lastBill, setLastBill] = useState<Order | null>(null);
+  const [recentOrders, setRecentOrders] = useState<Order[] | null>(null);
+  const [recentUnavailable, setRecentUnavailable] = useState(false);
+  const recentRequest = useRef(0);
   const [menu, setMenu] = useState<MenuItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -146,7 +154,7 @@ export const CafeteriaPage: React.FC = () => {
   const [menuSort, setMenuSort] = useState<'name' | 'price' | 'rating' | 'stock'>('name');
 
   // History is queried on the server (search, status, dates, paging) rather than filtered from the live list.
-  const [historyStatus, setHistoryStatus] = useState<'ALL' | 'COLLECTED' | 'CANCELLED'>('ALL');
+  const [historyStatus, setHistoryStatus] = useState<'ALL' | Exclude<OrderStatus, 'PLACED'>>('ALL');
   const [historySearch, setHistorySearch] = useState('');
   const [historyFrom, setHistoryFrom] = useState('');
   const [historyTo, setHistoryTo] = useState('');
@@ -195,6 +203,29 @@ export const CafeteriaPage: React.FC = () => {
 
   // Bumped whenever orders change so the History tab refetches its current query.
   const [historyVersion, setHistoryVersion] = useState(0);
+
+  const loadRecentOrders = useCallback(async () => {
+    const request = ++recentRequest.current;
+    try {
+      const result = await cafeteriaService.searchOrders({ limit: 10 });
+      if (request !== recentRequest.current) return;
+      setRecentOrders(result.orders);
+      setRecentUnavailable(false);
+    } catch {
+      if (request === recentRequest.current) setRecentUnavailable(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section !== 'counter') return;
+    void loadRecentOrders();
+    const interval = setInterval(loadRecentOrders, 20000);
+    window.addEventListener(REALTIME_EVENTS.cafeteriaOrdersChanged, loadRecentOrders);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener(REALTIME_EVENTS.cafeteriaOrdersChanged, loadRecentOrders);
+    };
+  }, [section, loadRecentOrders]);
 
   const loadOrders = useCallback(async () => {
     try {
@@ -249,8 +280,7 @@ export const CafeteriaPage: React.FC = () => {
         from: historyFrom ? new Date(`${historyFrom}T00:00:00`).toISOString() : undefined,
         to: historyTo ? new Date(`${historyTo}T23:59:59.999`).toISOString() : undefined,
         page: historyPage,
-        // History is finished orders only; live ones belong on the board.
-        active: historyStatus === 'ALL' ? false : undefined,
+        history: true,
       };
       // A slow earlier response must not overwrite the result of a newer query.
       const request = ++historyRequest.current;
@@ -290,23 +320,44 @@ export const CafeteriaPage: React.FC = () => {
     }
     setBusyId(order.id);
     try {
-      const updated = await cafeteriaService.updateOrderStatus(order.id, status, status === 'CANCELLED' ? cancelReason.trim() : undefined);
+      const updated = await cafeteriaService.updateOrderStatus(order.id, status, {
+        reason: status === 'CANCELLED' ? cancelReason.trim() : undefined,
+        expectedStatus: order.status === 'PLACED' ? 'PLACED' : undefined,
+      });
       setOrders(prev => prev.map(o => (o.id === order.id ? updated : o)));
-      if (status === 'READY') toast.success(`${order.orderToken} marked ready for pickup`);
-      if (status === 'CANCELLED') toast.success(`${order.orderToken} cancelled`);
+      setRecentOrders(prev => prev?.map(o => o.id === order.id ? updated : o) ?? null);
+      if (status === 'ACCEPTED') printKitchenReceipt(updated);
+      if (status === 'READY') toast.success(updated.callNumber != null ? `Ready to call number ${updated.callNumber}` : `${order.orderToken} marked ready for pickup`);
+      if (status === 'CANCELLED') toast.success(`${order.orderToken} ${order.status === 'PLACED' ? 'rejected' : 'cancelled'}`);
     } catch (err) {
       toast.error(getErrorMessage(err, 'Couldn’t update the order.'));
+      if (section === 'counter') void loadRecentOrders();
     } finally {
       setBusyId(null);
       setCancelTarget(null);
     }
   };
 
+  const onCounterBilled = (order: Order) => {
+    setLastBill(order);
+    setOrders(previous => [order, ...previous.filter(existing => existing.id !== order.id)]);
+    setRecentOrders(previous => [order, ...(previous ?? []).filter(existing => existing.id !== order.id)].slice(0, 10));
+    void loadRecentOrders();
+    void loadMenu();
+    void loadStats();
+    printKitchenReceipt(order);
+  };
+
+  const openCancellation = (order: Order) => {
+    setCancelReason('');
+    setCancelTarget(order);
+  };
+
   const collectOrder = async () => {
     if (!collectTarget) return;
     setBusyId(collectTarget.id);
     try {
-      const updated = await cafeteriaService.collectOrder(collectTarget.id, collectToken);
+      const updated = await cafeteriaService.collectOrder(collectTarget, collectToken);
       setOrders(prev => prev.map(order => (order.id === updated.id ? updated : order)));
       toast.success(`${collectTarget.orderToken} collected`);
       setCollectTarget(null);
@@ -459,10 +510,34 @@ export const CafeteriaPage: React.FC = () => {
         onChange={setSection}
         items={[
           { value: 'live', label: 'Live orders', count: liveOrders.length },
+          { value: 'counter', label: 'Counter billing' },
           { value: 'history', label: 'History' },
           { value: 'menu', label: 'Menu', count: menu.length },
         ]}
       />
+
+      <div hidden={section !== 'counter'}>
+        {lastBill && (
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <span className="text-sm">{lastBill.orderToken} · {formatCurrency(lastBill.totalAmount)}{lastBill.callNumber != null && ` · Call ${lastBill.callNumber}`}</span>
+            <Button size="sm" variant="secondary" onClick={() => printKitchenReceipt(lastBill)}>
+              <Printer className="w-4 h-4" /> Reprint last bill
+            </Button>
+          </div>
+        )}
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_250px] items-start">
+          <CafeteriaCounter menu={menu} onBilled={onCounterBilled} />
+          {section === 'counter' && (
+            <RecentCafeteriaOrders
+              orders={recentOrders}
+              unavailable={recentUnavailable}
+              busyId={busyId}
+              onApprove={order => advanceOrder(order, 'ACCEPTED')}
+              onReject={openCancellation}
+            />
+          )}
+        </div>
+      </div>
 
       {section === 'live' && settings && settings.cafeteriaOpensAt && settings.cafeteriaClosesAt && (
         <p className="text-[13px] text-ink-3 mb-3">
@@ -498,7 +573,7 @@ export const CafeteriaPage: React.FC = () => {
       )}
 
       {section === 'live' && (
-        <div className="grid gap-4 lg:grid-cols-3 items-start">
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4 items-start">
           {columns.map(column => {
             const columnOrders = liveOrders
               .filter(o => column.statuses.includes(o.status))
@@ -523,7 +598,9 @@ export const CafeteriaPage: React.FC = () => {
                             <div className="flex items-start justify-between gap-3">
                               <div>
                                 <p className="font-mono text-[15px] text-ink">{order.orderToken}</p>
-                                <p className="text-[13px] text-ink-2 mt-0.5">{order.user?.name}</p>
+                                {order.callNumber != null && <p className="mt-1 text-lg font-semibold tabular">Call {order.callNumber}</p>}
+                                <p className="text-[13px] text-ink-2 mt-0.5">{order.user?.name ?? 'Walk-in'}</p>
+                                <Badge tone={order.source === 'COUNTER' ? 'neutral' : 'info'}>{order.source === 'COUNTER' ? 'Counter' : 'Online'}</Badge>
                               </div>
                               <div className="text-right">
                                 <p className="text-xs text-ink-2">
@@ -550,9 +627,14 @@ export const CafeteriaPage: React.FC = () => {
                           </div>
                           <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-line">
                             <span className="text-sm text-ink tabular">{formatCurrency(order.totalAmount)}</span>
-                            <div className="flex items-center gap-1">
-                              <Button size="sm" variant="ghost" onClick={() => { setCancelReason(''); setCancelTarget(order); }}>
-                                Cancel
+                            <div className="flex flex-wrap items-center justify-end gap-1">
+                              {order.status !== 'PLACED' && (
+                                <Button size="icon" variant="ghost" onClick={() => printKitchenReceipt(order)} aria-label={`Reprint ${order.orderToken}`}>
+                                  <Printer className="w-4 h-4" />
+                                </Button>
+                              )}
+                              <Button size="sm" variant="ghost" onClick={() => openCancellation(order)}>
+                                {order.status === 'PLACED' ? 'Reject' : 'Cancel'}
                               </Button>
                               {next && (
                                 <Button
@@ -601,7 +683,10 @@ export const CafeteriaPage: React.FC = () => {
                 setHistoryPage(1);
               }}
             >
-              <option value="ALL">All finished orders</option>
+              <option value="ALL">All history statuses</option>
+              <option value="ACCEPTED">Accepted</option>
+              <option value="PREPARING">Preparing</option>
+              <option value="READY">Ready</option>
               <option value="COLLECTED">Collected</option>
               <option value="CANCELLED">Cancelled</option>
             </Select>
@@ -648,8 +733,11 @@ export const CafeteriaPage: React.FC = () => {
                 <TBody>
                   {history.orders.map(order => (
                     <TR key={order.id}>
-                      <TD className="font-mono text-ink">{order.orderToken}</TD>
-                      <TD className="text-ink">{order.user?.name}</TD>
+                      <TD className="text-ink">
+                        <span className="font-mono">{order.orderToken}</span>
+                        <div className="text-xs text-ink-3">{order.source === 'COUNTER' ? 'Counter' : 'Online'}</div>
+                      </TD>
+                      <TD className="text-ink">{order.user?.name ?? 'Walk-in'}</TD>
                       <TD className="max-w-[280px] truncate">
                         {order.orderItems?.map(i => `${i.quantity}× ${i.menuItem?.name}`).join(', ')}
                       </TD>
@@ -659,7 +747,14 @@ export const CafeteriaPage: React.FC = () => {
                       <TD>
                         <Badge tone={orderTone(order.status)}>{orderLabel[order.status]}</Badge>
                       </TD>
-                      <TD className="text-right text-ink tabular">{formatCurrency(order.totalAmount)}</TD>
+                      <TD className="text-right text-ink tabular">
+                        {formatCurrency(order.totalAmount)}
+                        {order.status === 'COLLECTED' && (
+                          <Button size="icon" variant="ghost" onClick={() => printKitchenReceipt(order)} aria-label={`Reprint ${order.orderToken}`}>
+                            <Printer className="w-4 h-4" />
+                          </Button>
+                        )}
+                      </TD>
                     </TR>
                   ))}
                 </TBody>
@@ -974,11 +1069,13 @@ export const CafeteriaPage: React.FC = () => {
         isOpen={!!collectTarget}
         onClose={() => setCollectTarget(null)}
         title="Verify pickup"
-        description={collectTarget ? `Ask the customer for the 4-digit PIN shown in their app for ${collectTarget.orderToken}. For a counter order, enter the order token.` : ''}
+        description={collectTarget?.source === 'COUNTER'
+          ? collectTarget.callNumber != null ? `Confirm call number ${collectTarget.callNumber} or the order token.` : `Confirm the order token ${collectTarget.orderToken}.`
+          : 'Ask the customer for the 4-digit PIN shown in the app.'}
         footer={<><Button variant="ghost" onClick={() => setCollectTarget(null)}>Cancel</Button><Button onClick={collectOrder} isLoading={busyId === collectTarget?.id} disabled={!collectToken.trim()}>Verify & collect</Button></>}
         size="sm"
       >
-        <Input label="Pickup PIN" placeholder="4 digits" autoComplete="off" value={collectToken} onChange={event => setCollectToken(event.target.value)} autoFocus onKeyDown={event => { if (event.key === 'Enter' && collectToken.trim()) void collectOrder(); }} />
+        <Input label={collectTarget?.source === 'COUNTER' ? 'Order token or call number' : 'Pickup PIN'} placeholder={collectTarget?.source === 'COUNTER' ? collectTarget.orderToken : '4 digits'} autoComplete="off" value={collectToken} onChange={event => setCollectToken(event.target.value)} autoFocus onKeyDown={event => { if (event.key === 'Enter' && collectToken.trim()) void collectOrder(); }} />
       </Modal>
 
       <Modal
@@ -1014,13 +1111,13 @@ export const CafeteriaPage: React.FC = () => {
       <Modal
         isOpen={!!cancelTarget}
         onClose={() => setCancelTarget(null)}
-        title="Cancel this order?"
+        title={cancelTarget?.status === 'PLACED' ? 'Reject this order?' : 'Cancel this order?'}
         description={
           cancelTarget
-            ? `${cancelTarget.orderToken} for ${cancelTarget.user?.name} will be cancelled, and they’ll see your reason. Return any money already paid.`
+            ? `${cancelTarget.orderToken} for ${cancelTarget.user?.name ?? 'Walk-in'} will be ${cancelTarget.status === 'PLACED' ? 'rejected' : 'cancelled'}.${cancelTarget.user ? ' The customer will see your reason.' : ''} Return any money already paid.`
             : ''
         }
-        footer={<><Button variant="ghost" onClick={() => setCancelTarget(null)}>Keep order</Button><Button variant="danger" onClick={() => cancelTarget && advanceOrder(cancelTarget, 'CANCELLED')} isLoading={busyId === cancelTarget?.id} disabled={!cancelReason.trim()}>Cancel order</Button></>}
+        footer={<><Button variant="ghost" onClick={() => setCancelTarget(null)}>Keep order</Button><Button variant="danger" onClick={() => cancelTarget && advanceOrder(cancelTarget, 'CANCELLED')} isLoading={busyId === cancelTarget?.id} disabled={!cancelReason.trim()}>{cancelTarget?.status === 'PLACED' ? 'Reject order' : 'Cancel order'}</Button></>}
         size="sm"
       >
         <div className="mb-3 flex flex-wrap gap-2">
@@ -1028,7 +1125,7 @@ export const CafeteriaPage: React.FC = () => {
             <Button key={reason} variant={cancelReason === reason ? 'primary' : 'secondary'} onClick={() => setCancelReason(reason)}>{reason}</Button>
           ))}
         </div>
-        <Input label="Reason shown to the customer" placeholder="Why is it being cancelled?" maxLength={200} value={cancelReason} onChange={event => setCancelReason(event.target.value)} />
+        <Input label={cancelTarget?.user ? 'Reason shown to the customer' : 'Cancellation reason'} placeholder="Why is the order being cancelled?" maxLength={200} value={cancelReason} onChange={event => setCancelReason(event.target.value)} />
       </Modal>
     </>
   );

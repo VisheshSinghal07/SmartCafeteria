@@ -70,9 +70,26 @@ Sign in to the dashboard with that account. The demo seed is intended for dispos
 
 ## Behaviour worth knowing
 
-- Orders go PLACED, ACCEPTED, PREPARING, READY, COLLECTED. Staff mark an order collected with the customer's pickup token.
+- Online orders go PLACED, ACCEPTED, PREPARING, READY, COLLECTED. At pickup, staff use the four-digit PIN shown in the customer's app. Walk-in orders start at PREPARING and use the receipt token or assigned call number.
+- Staff enter a reason when rejecting or cancelling a customer's order. The mobile app displays it.
 - New sign-ups must verify their email before ordering. Configure Supabase Auth or SMTP to send the message.
 - Staff set opening hours on the Settings page.
+
+## Cafeteria staff workflow
+
+- **Live orders** combines app and counter orders. **Approve & print** accepts a pending app order and opens the kitchen receipt in the browser print dialog.
+- **Counter billing** creates dine-in orders using current menu prices and stock. Choose card, UPI, or cash in the payment picker. For cash, enter the amount received to see the change to return. Select **Create bill & print** to put the ticket in the Preparing queue. The app records the tender and does not charge a card or transfer money.
+- Enter an optional **Call number** from 1 to 999 for a walk-in order. It appears on the receipt and queue, and staff can use it at collection. An active number becomes available again when its order is collected or cancelled.
+- **Latest 10 orders** shows both channels beside the bill on wide screens. Open a ticket to review its items. Pending online orders can be accepted and printed or rejected from either view.
+- Select the receipt printer and its 58 mm or 80 mm roll size in the browser print dialog. Disable browser headers and footers. The receipt is sized to fit a 58 mm roll and can be reprinted from the live order, the counter's last bill, or collected-order history. Silent printing requires a managed kiosk or printer configuration.
+
+To add the four demo users without resetting a demo database, set a private `DEMO_PASSWORD` of at least 16 characters in the terminal environment. On the Supabase Docker stack, run:
+
+```sh
+docker compose --env-file .env.supabase.local -f compose.supabase.yaml run --rm -e DEMO_PASSWORD migrate ./node_modules/.bin/tsx prisma/seed-demo-accounts.ts --with-menu
+```
+
+This adds the demo email addresses listed above with your chosen password and leaves existing accounts untouched. The optional menu flag adds the sample dishes without overwriting previously seeded dishes. Use these accounts for testing and remove or deactivate them before a public rollout.
 
 ## Tests
 

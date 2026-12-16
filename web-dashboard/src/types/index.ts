@@ -68,6 +68,7 @@ export interface MenuItem {
 }
 
 export type OrderType = 'PICKUP' | 'DINE_IN';
+export type CounterPaymentMethod = 'CASH' | 'UPI' | 'CARD';
 export type OrderStatus = 'PLACED' | 'ACCEPTED' | 'PREPARING' | 'READY' | 'COLLECTED' | 'CANCELLED';
 
 export interface OrderItem {
@@ -81,7 +82,12 @@ export interface OrderItem {
 
 export interface Order {
   id: string;
-  userId: string;
+  userId: string | null;
+  source?: 'ONLINE' | 'COUNTER';
+  paymentMethod?: CounterPaymentMethod | null;
+  cashReceivedPaise?: number | null;
+  callNumber?: number | null;
+  discountAmount?: number;
   orderType: OrderType;
   tableNumber?: string;
   orderToken: string;

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MenuCategory, OrderStatus, OrderType } from '@prisma/client';
+import { CounterPaymentMethod, MenuCategory, OrderStatus, OrderType } from '@prisma/client';
 
 const nutritionFields = {
   // Portions left today; leave out to not track stock. Update may send null to stop tracking.
@@ -86,7 +86,21 @@ export const updateOrderStatusSchema = z.object({
     status: z.nativeEnum(OrderStatus),
     // Required when the counter cancels someone else's order.
     reason: z.string().trim().max(200).optional(),
+    expectedStatus: z.nativeEnum(OrderStatus).optional(),
   }),
+});
+
+export const createCounterOrderSchema = z.object({
+  body: createOrderSchema.shape.body.omit({ orderType: true, tableNumber: true, pickupTime: true, offerCode: true }).extend({
+    requestId: z.string().uuid(),
+    paymentMethod: z.nativeEnum(CounterPaymentMethod),
+    callNumber: z.number().int().min(1).max(999).optional(),
+    cashReceivedPaise: z.number().int().min(0).max(2147483647).optional(),
+    items: createOrderSchema.shape.body.shape.items.max(100),
+  }).refine(
+    data => data.paymentMethod === CounterPaymentMethod.CASH ? data.cashReceivedPaise !== undefined : data.cashReceivedPaise === undefined,
+    { path: ['cashReceivedPaise'], message: 'Enter the amount received for cash payments only' }
+  ),
 });
 
 export const collectOrderSchema = z.object({
@@ -96,7 +110,7 @@ export const collectOrderSchema = z.object({
       // Only for orders taken at the counter, whose customer has no PIN.
       orderToken: z.string().trim().min(1).max(20).optional(),
     })
-    .refine(body => body.pin || body.orderToken, { message: 'Enter the customer’s 4-digit PIN' }),
+    .refine(body => body.pin || body.orderToken, { message: 'Enter the pickup PIN, order token, or call number' }),
 });
 
 export const createOfferSchema = z.object({
@@ -156,6 +170,7 @@ export const orderListQuerySchema = z
     all: queryBool,
     // true = only orders still in the kitchen pipeline, false = only finished ones (collected/cancelled); overrides `status`.
     active: queryBool,
+    history: queryBool,
     // Token (#ORD-0007 or just 7) or, for staff, the customer's name.
     search: z.string().trim().max(60).optional(),
     from: z.string().datetime().optional(),

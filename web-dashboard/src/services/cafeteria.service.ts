@@ -1,5 +1,14 @@
 import { api } from './api';
-import { ApiResponse, CafeteriaStats, MenuItem, MenuReview, Order, OrderStatus } from '../types';
+import { ApiResponse, CafeteriaStats, CounterPaymentMethod, MenuItem, MenuReview, Order, OrderStatus } from '../types';
+
+export interface CounterOrderInput {
+  requestId: string;
+  callNumber?: number;
+  note?: string;
+  paymentMethod: CounterPaymentMethod;
+  cashReceivedPaise?: number;
+  items: { menuItemId: string; quantity: number }[];
+}
 
 type ClearableField = 'stock' | 'servingSize' | 'calories' | 'proteinG' | 'carbsG' | 'fatG' | 'fiberG' | 'sugarG' | 'sodiumMg';
 
@@ -9,6 +18,8 @@ export type MenuItemInput = Partial<Omit<MenuItem, ClearableField>> & {
 };
 
 export interface OrderSearch {
+  limit?: number;
+  history?: boolean;
   status?: OrderStatus;
   search?: string;
   /** ISO timestamps. */
@@ -66,8 +77,16 @@ export const cafeteriaService = {
 
   // The live board needs every open order (however old), and none of the finished ones.
   getOrders: async (all = true, status?: OrderStatus): Promise<Order[]> => {
-    const res = await api.get<ApiResponse<Order[]>>('/cafeteria/orders', { params: { all, status, active: status ? undefined : true, limit: 100 } });
-    return res.data.data;
+    const orders = new Map<string, Order>();
+    let totalPages = 1;
+    for (let page = 1; page <= totalPages; page++) {
+      const res = await api.get<ApiResponse<Order[]> & { meta: { totalPages: number } }>('/cafeteria/orders', {
+        params: { all, status, active: status ? undefined : true, limit: 100, page },
+      });
+      for (const order of res.data.data) orders.set(order.id, order);
+      totalPages = res.data.meta.totalPages;
+    }
+    return [...orders.values()];
   },
 
   searchOrders: async (query: OrderSearch): Promise<{ orders: Order[]; total: number; totalPages: number }> => {
@@ -82,13 +101,20 @@ export const cafeteriaService = {
     return res.data.data;
   },
 
-  updateOrderStatus: async (id: string, status: OrderStatus, reason?: string): Promise<Order> => {
-    const res = await api.patch<ApiResponse<Order>>(`/cafeteria/orders/${id}/status`, { status, reason });
+  createCounterOrder: async (input: CounterOrderInput): Promise<Order> => {
+    const res = await api.post<ApiResponse<Order>>('/cafeteria/orders/counter', input);
     return res.data.data;
   },
 
-  collectOrder: async (id: string, code: string): Promise<Order> => {
-    const res = await api.post<ApiResponse<Order>>(`/cafeteria/orders/${id}/collect`, /^\d{4}$/.test(code.trim()) ? { pin: code.trim() } : { orderToken: code.trim() });
+  updateOrderStatus: async (id: string, status: OrderStatus, options?: { reason?: string; expectedStatus?: OrderStatus }): Promise<Order> => {
+    const res = await api.patch<ApiResponse<Order>>(`/cafeteria/orders/${id}/status`, { status, ...options });
+    return res.data.data;
+  },
+
+  collectOrder: async (order: Order, code: string): Promise<Order> => {
+    const value = code.trim();
+    const proof = order.source !== 'COUNTER' && /^\d{4}$/.test(value) ? { pin: value } : { orderToken: value };
+    const res = await api.post<ApiResponse<Order>>(`/cafeteria/orders/${order.id}/collect`, proof);
     return res.data.data;
   },
 };

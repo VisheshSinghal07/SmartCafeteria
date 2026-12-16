@@ -131,6 +131,11 @@ describe('PATCH /cafeteria/orders/:id/status — cancellation window', () => {
     await request(app)
       .patch(`/api/v1/cafeteria/orders/${order.body.data.id}/status`)
       .set('Authorization', authed(cafeteriaStaff.body.data.accessToken))
+      .send({ status: 'ACCEPTED' });
+
+    await request(app)
+      .patch(`/api/v1/cafeteria/orders/${order.body.data.id}/status`)
+      .set('Authorization', authed(cafeteriaStaff.body.data.accessToken))
       .send({ status: 'PREPARING' });
 
     const res = await request(app)

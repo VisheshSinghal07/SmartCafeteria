@@ -48,7 +48,7 @@ export const DashboardLayout: React.FC = () => {
       )}
 
       <main className="flex-1 min-w-0">
-        <div className="max-w-[1200px] mx-auto px-5 md:px-10 py-8 md:py-12 animate-enter" key={location.pathname}>
+        <div className={`${location.pathname === '/cafeteria' ? 'max-w-[1800px]' : 'max-w-[1200px]'} mx-auto px-5 md:px-10 py-8 md:py-12 animate-enter`} key={location.pathname}>
           <Outlet />
         </div>
       </main>

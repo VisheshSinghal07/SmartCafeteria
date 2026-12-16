@@ -6,6 +6,7 @@ import {
   createMenuItemSchema,
   updateMenuItemSchema,
   createOrderSchema,
+  createCounterOrderSchema,
   updateOrderStatusSchema,
   collectOrderSchema,
   createOfferSchema,
@@ -50,6 +51,7 @@ router.get('/orders', cafeteriaController.getOrders);
 router.get('/orders/:id', cafeteriaController.getOrderById);
 router.get('/orders/:id/reorder', cafeteriaController.getReorderLines);
 router.post('/orders', requireVerifiedEmail, validate(createOrderSchema), cafeteriaController.createOrder);
+router.post('/orders/counter', requireRoles(Role.CAFETERIA_STAFF, Role.ADMIN), validate(createCounterOrderSchema), cafeteriaController.createCounterOrder);
 router.patch('/orders/:id/status', validate(updateOrderStatusSchema), cafeteriaController.updateOrderStatus);
 router.post('/orders/:id/collect', requireRoles(Role.CAFETERIA_STAFF, Role.ADMIN), validate(collectOrderSchema), cafeteriaController.collectOrder);
 
