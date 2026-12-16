@@ -84,6 +84,8 @@ export const createOrderSchema = z.object({
 export const updateOrderStatusSchema = z.object({
   body: z.object({
     status: z.nativeEnum(OrderStatus),
+    // Required when the counter cancels someone else's order.
+    reason: z.string().trim().max(200).optional(),
   }),
 });
 

@@ -67,6 +67,8 @@ export interface Order {
   orderToken: string;
   /** Sent only to the customer, while the order is ready. */
   pickupPin?: string;
+  cancelledBy?: 'CUSTOMER' | 'COUNTER';
+  cancelReason?: string;
   status: 'PLACED' | 'ACCEPTED' | 'PREPARING' | 'READY' | 'COLLECTED' | 'CANCELLED';
   pickupTime?: string;
   totalAmount: number;

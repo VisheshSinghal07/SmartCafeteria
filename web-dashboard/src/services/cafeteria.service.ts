@@ -82,8 +82,8 @@ export const cafeteriaService = {
     return res.data.data;
   },
 
-  updateOrderStatus: async (id: string, status: OrderStatus): Promise<Order> => {
-    const res = await api.patch<ApiResponse<Order>>(`/cafeteria/orders/${id}/status`, { status });
+  updateOrderStatus: async (id: string, status: OrderStatus, reason?: string): Promise<Order> => {
+    const res = await api.patch<ApiResponse<Order>>(`/cafeteria/orders/${id}/status`, { status, reason });
     return res.data.data;
   },
 

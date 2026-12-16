@@ -443,7 +443,7 @@ export class CafeteriaService {
     return order;
   }
 
-  async updateOrderStatus(id: string, status: OrderStatus, actor: { userId: string; role: Role }, tokenVerified = false) {
+  async updateOrderStatus(id: string, status: OrderStatus, actor: { userId: string; role: Role }, tokenVerified = false, reason?: string) {
     const order = await prisma.order.findUnique({ where: { id } });
     if (!order) throw new NotFoundError('Order not found');
 
@@ -465,6 +465,7 @@ export class CafeteriaService {
       if (isOwner && !isStaff && order.status !== OrderStatus.PLACED) {
         throw new ConflictError('This order has been accepted and can no longer be cancelled — ask the counter staff');
       }
+      if (!isOwner && !reason) throw new BadRequestError('Give a reason so the customer knows why it was cancelled');
     } else if (!isStaff) {
       throw new ForbiddenError('Only cafeteria staff can update this status');
     }
@@ -498,6 +499,18 @@ export class CafeteriaService {
           `;
         }
       }
+      // Written with the change itself: the customer's app reads the reason as soon as it hears of it.
+      if (status === OrderStatus.CANCELLED) {
+        await tx.auditLog.create({
+          data: {
+            actorId: actor.userId,
+            action: 'cafeteria_order.status_change',
+            targetType: 'Order',
+            targetId: id,
+            metadata: { from: order.status, to: status, reason: isOwner ? undefined : reason },
+          },
+        });
+      }
       return tx.order.findUniqueOrThrow({ where: { id }, include: orderInclude });
     });
 
@@ -521,11 +534,15 @@ export class CafeteriaService {
         await notifyUser({
           userId: updated.userId,
           type: 'ORDER',
-          title: 'Order update',
-          body: `${updated.orderToken} is now ${status.toLowerCase()}`,
+          title: status === OrderStatus.CANCELLED ? 'Order cancelled by the counter' : 'Order update',
+          body:
+            status === OrderStatus.CANCELLED
+              ? `${updated.orderToken}: ${reason}`
+              : `${updated.orderToken} is now ${status.toLowerCase()}`,
           data: { orderId: id, status },
         });
       }
+      if (status === OrderStatus.CANCELLED) return; // already recorded above
       await recordAudit({
         actorId: actor.userId,
         action: 'cafeteria_order.status_change',

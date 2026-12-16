@@ -129,6 +129,7 @@ export const CafeteriaPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Order | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
   const [collectTarget, setCollectTarget] = useState<Order | null>(null);
   const [collectToken, setCollectToken] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | MenuCategory>('ALL');
@@ -289,7 +290,7 @@ export const CafeteriaPage: React.FC = () => {
     }
     setBusyId(order.id);
     try {
-      const updated = await cafeteriaService.updateOrderStatus(order.id, status);
+      const updated = await cafeteriaService.updateOrderStatus(order.id, status, status === 'CANCELLED' ? cancelReason.trim() : undefined);
       setOrders(prev => prev.map(o => (o.id === order.id ? updated : o)));
       if (status === 'READY') toast.success(`${order.orderToken} marked ready for pickup`);
       if (status === 'CANCELLED') toast.success(`${order.orderToken} cancelled`);
@@ -550,7 +551,7 @@ export const CafeteriaPage: React.FC = () => {
                           <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-line">
                             <span className="text-sm text-ink tabular">{formatCurrency(order.totalAmount)}</span>
                             <div className="flex items-center gap-1">
-                              <Button size="sm" variant="ghost" onClick={() => setCancelTarget(order)}>
+                              <Button size="sm" variant="ghost" onClick={() => { setCancelReason(''); setCancelTarget(order); }}>
                                 Cancel
                               </Button>
                               {next && (
@@ -1010,20 +1011,25 @@ export const CafeteriaPage: React.FC = () => {
         )}
       </Modal>
 
-      <ConfirmDialog
+      <Modal
         isOpen={!!cancelTarget}
+        onClose={() => setCancelTarget(null)}
         title="Cancel this order?"
         description={
           cancelTarget
-            ? `${cancelTarget.orderToken} for ${cancelTarget.user?.name} will be cancelled. Let them know at the counter if they’ve already paid.`
+            ? `${cancelTarget.orderToken} for ${cancelTarget.user?.name} will be cancelled, and they’ll see your reason. Return any money already paid.`
             : ''
         }
-        confirmLabel="Cancel order"
-        destructive
-        isLoading={busyId === cancelTarget?.id}
-        onConfirm={() => cancelTarget && advanceOrder(cancelTarget, 'CANCELLED')}
-        onCancel={() => setCancelTarget(null)}
-      />
+        footer={<><Button variant="ghost" onClick={() => setCancelTarget(null)}>Keep order</Button><Button variant="danger" onClick={() => cancelTarget && advanceOrder(cancelTarget, 'CANCELLED')} isLoading={busyId === cancelTarget?.id} disabled={!cancelReason.trim()}>Cancel order</Button></>}
+        size="sm"
+      >
+        <div className="mb-3 flex flex-wrap gap-2">
+          {['An item ran out', 'The kitchen is closing', 'Customer asked at the counter'].map(reason => (
+            <Button key={reason} variant={cancelReason === reason ? 'primary' : 'secondary'} onClick={() => setCancelReason(reason)}>{reason}</Button>
+          ))}
+        </div>
+        <Input label="Reason shown to the customer" placeholder="Why is it being cancelled?" maxLength={200} value={cancelReason} onChange={event => setCancelReason(event.target.value)} />
+      </Modal>
     </>
   );
 };

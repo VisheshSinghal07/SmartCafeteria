@@ -97,6 +97,23 @@ describe('pickup PIN', () => {
   });
 });
 
+describe('counter cancellation', () => {
+  it('needs a reason, and the customer sees it', async () => {
+    const student = await createStudent();
+    const id = (await order(student.accessToken, plain.id)).body.data.id;
+
+    expect((await setStatus(staffToken, id, 'CANCELLED')).status).toBe(400);
+    const cancelled = await request(app)
+      .patch(`/api/v1/cafeteria/orders/${id}/status`)
+      .set('Authorization', authed(staffToken))
+      .send({ status: 'CANCELLED', reason: 'An item ran out' });
+    expect(cancelled.status).toBe(200);
+
+    const seen = await request(app).get(`/api/v1/cafeteria/orders/${id}`).set('Authorization', authed(student.accessToken));
+    expect(seen.body.data).toMatchObject({ cancelledBy: 'COUNTER', cancelReason: 'An item ran out' });
+  });
+});
+
 describe('pickup time validation', () => {
   it('rejects a pickup time in the past', async () => {
     const student = await createStudent();
@@ -253,7 +270,7 @@ describe('consistency', () => {
 
       const results = await Promise.all([
         setStatus(student.accessToken, placed.body.data.id, 'CANCELLED'),
-        setStatus(staffToken, placed.body.data.id, 'CANCELLED'),
+        request(app).patch(`/api/v1/cafeteria/orders/${placed.body.data.id}/status`).set('Authorization', authed(staffToken)).send({ status: 'CANCELLED', reason: 'Test' }),
       ]);
       expect(results.map(r => r.status).sort()).toEqual([200, 409]);
       expect((await prisma.menuItem.findUnique({ where: { id: item.id } }))?.stock).toBe(5);

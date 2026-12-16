@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { cafeteriaService } from './cafeteria.service';
 import { withPickupPin } from './pickupPin';
+import { withCancellation } from './cancellation';
 import { sendSuccess } from '../../utils/response';
 import { Role } from '@prisma/client';
 import { menuQuerySchema, orderListQuerySchema, reviewListQuerySchema } from './cafeteria.schema';
@@ -99,7 +100,7 @@ export class CafeteriaController {
         skip,
         take,
       });
-      return sendSuccess(res, orders.map(o => withPickupPin(o, req.user!.userId)), 'Orders retrieved', 200, buildMeta(page, limit, total));
+      return sendSuccess(res, (await withCancellation(orders)).map(o => withPickupPin(o, req.user!.userId)), 'Orders retrieved', 200, buildMeta(page, limit, total));
     } catch (error) {
       return next(error);
     }
@@ -108,7 +109,8 @@ export class CafeteriaController {
   async getOrderById(req: Request, res: Response, next: NextFunction) {
     try {
       const order = await cafeteriaService.getOrderById(req.params.id, { userId: req.user!.userId, role: req.user!.role });
-      return sendSuccess(res, withPickupPin(order, req.user!.userId), 'Order retrieved');
+      const [detailed] = await withCancellation([order]);
+      return sendSuccess(res, withPickupPin(detailed, req.user!.userId), 'Order retrieved');
     } catch (error) {
       return next(error);
     }
@@ -192,7 +194,7 @@ export class CafeteriaController {
       const order = await cafeteriaService.updateOrderStatus(req.params.id, req.body.status, {
         userId: req.user!.userId,
         role: req.user!.role,
-      });
+      }, false, req.body.reason);
       return sendSuccess(res, order, 'Order status updated');
     } catch (error) {
       return next(error);

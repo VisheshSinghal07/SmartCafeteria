@@ -299,6 +299,19 @@ const OrderCard: React.FC<OrderCardProps> = ({ order, onCancel, onReorder, reord
         </AppText>
       )}
 
+      {order.status === 'CANCELLED' && order.cancelledBy && (
+        <View style={styles.cancelBox}>
+          <AppText variant="label" tone="critical">
+            {order.cancelledBy === 'COUNTER' ? 'Cancelled by the counter' : 'Cancelled by you'}
+          </AppText>
+          {order.cancelReason && (
+            <AppText variant="callout" tone="ink2">
+              {order.cancelReason}
+            </AppText>
+          )}
+        </View>
+      )}
+
       <View style={styles.items}>
         {order.orderItems?.map(line => (
           <Pressable
@@ -382,6 +395,7 @@ const styles = StyleSheet.create({
   itemRow: { flexDirection: 'row', gap: spacing.md },
   note: { marginTop: spacing.sm },
   cancel: { marginTop: spacing.md },
+  cancelBox: { marginTop: spacing.md, padding: spacing.md, gap: 2, borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.sunken },
   pinBox: { marginTop: spacing.lg, alignItems: 'center', paddingVertical: spacing.md, borderRadius: 12, backgroundColor: colors.okSoft },
   pin: { fontSize: 44, lineHeight: 52, letterSpacing: 10 },
   older: { marginTop: spacing.lg },
