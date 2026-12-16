@@ -1,0 +1,35 @@
+x-database-environment: &database-environment
+  DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env.supabase.local}
+  DIRECT_URL: ${DIRECT_URL:?Set DIRECT_URL in .env.supabase.local}
+
+services:
+  migrate:
+    build:
+      context: .
+      target: migrate
+    environment: *database-environment
+
+  backend:
+    build:
+      context: .
+    env_file: .env.supabase.local
+    environment:
+      <<: *database-environment
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env.supabase.local}
+      APP_BASE_URL: ${APP_BASE_URL:?Set APP_BASE_URL in .env.supabase.local}
+      CLIENT_URL: ${APP_BASE_URL}
+      CORS_ORIGINS: "${APP_BASE_URL},${CORS_ORIGINS:-}"
+      SUPABASE_URL: ${SUPABASE_URL:?Set SUPABASE_URL in .env.supabase.local}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?Set SUPABASE_ANON_KEY in .env.supabase.local}
+    ports:
+      - "${BACKEND_PORT:-5001}:5000"
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    init: true
+
+volumes:
+  uploads:
