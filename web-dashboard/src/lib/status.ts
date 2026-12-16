@@ -1,0 +1,42 @@
+import type { OrderStatus, Role } from '../types';
+
+export type Tone = 'neutral' | 'ok' | 'warn' | 'critical' | 'info';
+
+export const orderLabel: Record<OrderStatus, string> = {
+  PLACED: 'New',
+  ACCEPTED: 'Accepted',
+  PREPARING: 'Preparing',
+  READY: 'Ready',
+  COLLECTED: 'Collected',
+  CANCELLED: 'Cancelled',
+};
+
+export const orderTone = (status: OrderStatus): Tone => {
+  switch (status) {
+    case 'PLACED':
+    case 'ACCEPTED':
+      return 'info';
+    case 'PREPARING':
+      return 'warn';
+    case 'READY':
+      return 'ok';
+    case 'CANCELLED':
+      return 'critical';
+    default:
+      return 'neutral';
+  }
+};
+
+export const orderNextAction: Partial<Record<OrderStatus, { status: OrderStatus; label: string }>> = {
+  PLACED: { status: 'PREPARING', label: 'Start preparing' },
+  ACCEPTED: { status: 'PREPARING', label: 'Start preparing' },
+  PREPARING: { status: 'READY', label: 'Mark ready' },
+  READY: { status: 'COLLECTED', label: 'Mark collected' },
+};
+
+export const roleLabel: Record<Role, string> = {
+  ADMIN: 'Administrator',
+  FACULTY: 'Faculty',
+  STUDENT: 'Student',
+  CAFETERIA_STAFF: 'Cafeteria staff',
+};

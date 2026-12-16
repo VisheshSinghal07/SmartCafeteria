@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "Smart Cafeteria",
+    "slug": "smart-cafeteria-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "edu.smartcafeteria.app"
+    },
+    "android": {
+      "package": "edu.smartcafeteria.app"
+    },
+    "plugins": [
+      "expo-font",
+      [
+        "expo-notifications",
+        {
+          "color": "#000000"
+        }
+      ],
+      "expo-status-bar"
+    ]
+  }
+}
