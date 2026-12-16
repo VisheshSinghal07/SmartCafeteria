@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { cafeteriaService } from './cafeteria.service';
+import { withPickupPin } from './pickupPin';
 import { sendSuccess } from '../../utils/response';
 import { Role } from '@prisma/client';
 import { menuQuerySchema, orderListQuerySchema, reviewListQuerySchema } from './cafeteria.schema';
@@ -98,7 +99,7 @@ export class CafeteriaController {
         skip,
         take,
       });
-      return sendSuccess(res, orders, 'Orders retrieved', 200, buildMeta(page, limit, total));
+      return sendSuccess(res, orders.map(o => withPickupPin(o, req.user!.userId)), 'Orders retrieved', 200, buildMeta(page, limit, total));
     } catch (error) {
       return next(error);
     }
@@ -107,7 +108,7 @@ export class CafeteriaController {
   async getOrderById(req: Request, res: Response, next: NextFunction) {
     try {
       const order = await cafeteriaService.getOrderById(req.params.id, { userId: req.user!.userId, role: req.user!.role });
-      return sendSuccess(res, order, 'Order retrieved');
+      return sendSuccess(res, withPickupPin(order, req.user!.userId), 'Order retrieved');
     } catch (error) {
       return next(error);
     }
@@ -200,11 +201,11 @@ export class CafeteriaController {
 
   async collectOrder(req: Request, res: Response, next: NextFunction) {
     try {
-      const order = await cafeteriaService.collectOrder(req.params.id, req.body.orderToken, {
+      const order = await cafeteriaService.collectOrder(req.params.id, req.body, {
         userId: req.user!.userId,
         role: req.user!.role,
       });
-      return sendSuccess(res, order, 'Order collected with token verification');
+      return sendSuccess(res, order, 'Order collected');
     } catch (error) {
       return next(error);
     }

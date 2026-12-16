@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Alert, StyleSheet, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
-import { Activity, Bell, KeyRound, LogOut, Pencil, ReceiptText } from 'lucide-react-native';
+import { Activity, Bell, KeyRound, LogOut, Pencil } from 'lucide-react-native';
 import { useAuthStore } from '../store/authStore';
 import { AppText } from '../components/AppText';
 import { Card } from '../components/Card';
@@ -96,12 +96,6 @@ export const ProfileScreen: React.FC = () => {
           title="Notifications"
           subtitle={unread > 0 ? `${unread} unread` : 'Order updates'}
           onPress={() => navigation.navigate('Notifications')}
-        />
-        <ListItem
-          icon={icon(ReceiptText)}
-          title="Food orders"
-          subtitle="Track current and past orders"
-          onPress={() => navigation.navigate('Orders')}
         />
         <ListItem
           icon={icon(Activity)}

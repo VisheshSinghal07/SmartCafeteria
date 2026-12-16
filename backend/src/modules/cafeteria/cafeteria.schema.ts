@@ -88,9 +88,13 @@ export const updateOrderStatusSchema = z.object({
 });
 
 export const collectOrderSchema = z.object({
-  body: z.object({
-    orderToken: z.string().trim().min(1, 'Order token is required').max(20),
-  }),
+  body: z
+    .object({
+      pin: z.string().trim().regex(/^\d{4}$/, 'The PIN is 4 digits').optional(),
+      // Only for orders taken at the counter, whose customer has no PIN.
+      orderToken: z.string().trim().min(1).max(20).optional(),
+    })
+    .refine(body => body.pin || body.orderToken, { message: 'Enter the customer’s 4-digit PIN' }),
 });
 
 export const createOfferSchema = z.object({

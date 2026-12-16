@@ -1,9 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, StyleSheet, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
-import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { ShoppingBag } from 'lucide-react-native';
-import { RootStackParamList } from '../types';
 import { isKitchenOpenAt, kitchenHoursLabel, useCampusStore } from '../store/campusStore';
 import { CampusSettings } from '../types';
 import { lineProblem, maxQuantityFor, useCartStore, cartTotal } from '../store/cartStore';
@@ -33,7 +31,7 @@ const pickupOptions = (settings: CampusSettings) => {
 };
 
 export const CartScreen: React.FC = () => {
-  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const navigation = useNavigation<any>();
   const { lines, setQuantity, clear } = useCartStore();
 
   const campus = useCampusStore(state => state.settings);
@@ -88,7 +86,9 @@ export const CartScreen: React.FC = () => {
         items: lines.map(l => ({ menuItemId: l.item.id, quantity: l.quantity })),
       });
       clear();
-      navigation.replace('Orders', { placedOrderId: order.id });
+      setNote('');
+      setTable('');
+      navigation.navigate('Orders', { placedOrderId: order.id });
     } catch (error) {
       Alert.alert('Could not place order', getErrorMessage(error));
     } finally {
@@ -98,12 +98,12 @@ export const CartScreen: React.FC = () => {
 
   if (lines.length === 0) {
     return (
-      <Screen>
+      <Screen topInset title="Cart">
         <EmptyState
           icon={ShoppingBag}
           title="Your order is empty"
           description="Add something from today’s menu to get started."
-          action={<Button title="Browse the menu" variant="secondary" onPress={() => navigation.goBack()} />}
+          action={<Button title="Browse the menu" variant="secondary" onPress={() => navigation.navigate('CafeteriaTab')} />}
         />
       </Screen>
     );
@@ -111,7 +111,7 @@ export const CartScreen: React.FC = () => {
 
   return (
     <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <Screen bottomSpace={32}>
+      <Screen topInset title="Cart" bottomSpace={32}>
         <View style={styles.lines}>
           {lines.map((line, index) => (
             <View key={line.item.id} style={[styles.line, index < lines.length - 1 && styles.lineDivider]}>
@@ -157,7 +157,7 @@ export const CartScreen: React.FC = () => {
               </AppText>
             )}
             <AppText variant="caption" tone="ink3" style={styles.helper}>
-              We’ll start cooking so it’s ready when you arrive. Collect from the counter with your order number.
+              We’ll start cooking so it’s ready when you arrive. Collect from the counter with the PIN shown when it’s ready.
             </AppText>
           </>
         )}
@@ -180,7 +180,7 @@ export const CartScreen: React.FC = () => {
         </View>
       </Screen>
 
-      <StickyFooter>
+      <StickyFooter aboveTabBar>
         <Button
           title={blocked ? 'Update unavailable items' : `Place order · ${formatCurrency(total)}`}
           onPress={handlePlace}

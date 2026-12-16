@@ -6,6 +6,8 @@ import { emitMenuChanged, emitReviewsChanged } from './cafeteria.events';
 import { ORDER_FLOW, averageRating, canTransition, isValidPickupTime, isWithinOpeningHours } from './orderRules';
 import { notifyUser, notifyRoles } from '../../services/notification.service';
 import { getSocketIO } from '../../sockets/socket.server';
+import { pickupPin } from './pickupPin';
+import { afterResponse } from '../../utils/afterResponse';
 import { recordAudit } from '../../utils/audit';
 
 const orderInclude = {
@@ -340,6 +342,8 @@ export class CafeteriaService {
       // so two simultaneous orders can't both take the last one. Selling the last portion marks
       // the item unavailable.
       for (const line of orderItemData) {
+        // Dishes without a portion count have nothing to claim; skipping them saves database round trips.
+        if (dbItems.find(i => i.id === line.menuItemId)?.stock === null) continue;
         const claimed = await tx.$executeRaw`
           UPDATE menu_items
           SET stock = stock - ${line.quantity},
@@ -419,20 +423,21 @@ export class CafeteriaService {
     } catch {
       /* socket layer not initialized (e.g. tests) */
     }
-    // The order is already saved; a failed notification must not make the customer retry and double-order.
-    await notifyRoles([Role.CAFETERIA_STAFF, Role.ADMIN], {
-      type: 'ORDER',
-      title: 'New order',
-      body: `${order.orderToken} — ${order.orderItems.length} item(s)`,
-      data: { orderId: order.id },
-    }).catch(() => undefined);
-
-    await recordAudit({
-      actorId: userId,
-      action: 'cafeteria_order.create',
-      targetType: 'Order',
-      targetId: order.id,
-      metadata: { orderNumber: order.orderNumber, status: order.status },
+    // The order is already saved, so the customer doesn't wait for staff alerts or the audit entry.
+    await afterResponse(async () => {
+      await notifyRoles([Role.CAFETERIA_STAFF, Role.ADMIN], {
+        type: 'ORDER',
+        title: 'New order',
+        body: `${order.orderToken} — ${order.orderItems.length} item(s)`,
+        data: { orderId: order.id },
+      });
+      await recordAudit({
+        actorId: userId,
+        action: 'cafeteria_order.create',
+        targetType: 'Order',
+        targetId: order.id,
+        metadata: { orderNumber: order.orderNumber, status: order.status },
+      });
     });
 
     return order;
@@ -458,7 +463,7 @@ export class CafeteriaService {
     if (status === OrderStatus.CANCELLED) {
       if (!isOwner && !isStaff) throw new ForbiddenError('You cannot cancel this order');
       if (isOwner && !isStaff && order.status !== OrderStatus.PLACED) {
-        throw new ConflictError('This order is already being prepared and can no longer be cancelled by you — ask the counter staff');
+        throw new ConflictError('This order has been accepted and can no longer be cancelled — ask the counter staff');
       }
     } else if (!isStaff) {
       throw new ForbiddenError('Only cafeteria staff can update this status');
@@ -510,33 +515,37 @@ export class CafeteriaService {
       /* socket layer not initialized (e.g. tests) */
     }
 
-    // Don't tell people about a cancellation they just made themselves.
-    if (!(status === OrderStatus.CANCELLED && actor.userId === updated.userId)) {
-      await notifyUser({
-        userId: updated.userId,
-        type: 'ORDER',
-        title: 'Order update',
-        body: `${updated.orderToken} is now ${status.toLowerCase()}`,
-        data: { orderId: id, status },
-      }).catch(() => undefined);
-    }
-
-    await recordAudit({
-      actorId: actor.userId,
-      action: 'cafeteria_order.status_change',
-      targetType: 'Order',
-      targetId: updated.id,
-      metadata: { from: order.status, to: updated.status },
+    await afterResponse(async () => {
+      // Don't tell people about a cancellation they just made themselves.
+      if (!(status === OrderStatus.CANCELLED && actor.userId === updated.userId)) {
+        await notifyUser({
+          userId: updated.userId,
+          type: 'ORDER',
+          title: 'Order update',
+          body: `${updated.orderToken} is now ${status.toLowerCase()}`,
+          data: { orderId: id, status },
+        });
+      }
+      await recordAudit({
+        actorId: actor.userId,
+        action: 'cafeteria_order.status_change',
+        targetType: 'Order',
+        targetId: updated.id,
+        metadata: { from: order.status, to: updated.status },
+      });
     });
 
     return updated;
   }
 
-  async collectOrder(id: string, orderToken: string, actor: { userId: string; role: Role }) {
-    const order = await prisma.order.findUnique({ where: { id } });
+  async collectOrder(id: string, proof: { pin?: string; orderToken?: string }, actor: { userId: string; role: Role }) {
+    const order = await prisma.order.findUnique({ where: { id }, include: { user: { select: { role: true } } } });
     if (!order) throw new NotFoundError('Order not found');
-    if (order.orderToken.toUpperCase() !== orderToken.trim().toUpperCase()) {
-      throw new ConflictError('Order token does not match');
+    // Orders taken at the counter belong to the staff member who entered them; the customer has only the token.
+    const counterOrder = order.user.role === Role.CAFETERIA_STAFF || order.user.role === Role.ADMIN;
+    const tokenMatches = counterOrder && proof.orderToken?.toUpperCase() === order.orderToken.toUpperCase();
+    if (!tokenMatches && proof.pin !== pickupPin(order.id)) {
+      throw new ConflictError(counterOrder ? 'That doesn’t match this order' : 'Wrong PIN for this order');
     }
     if (order.status !== OrderStatus.READY) {
       throw new ConflictError('Only ready orders can be collected');

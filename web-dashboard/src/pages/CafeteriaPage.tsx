@@ -310,7 +310,7 @@ export const CafeteriaPage: React.FC = () => {
       toast.success(`${collectTarget.orderToken} collected`);
       setCollectTarget(null);
     } catch (err) {
-      toast.error(getErrorMessage(err, 'The token did not match this order.'));
+      toast.error(getErrorMessage(err, 'That PIN didn’t match this order.'));
     } finally {
       setBusyId(null);
     }
@@ -973,11 +973,11 @@ export const CafeteriaPage: React.FC = () => {
         isOpen={!!collectTarget}
         onClose={() => setCollectTarget(null)}
         title="Verify pickup"
-        description={collectTarget ? `Ask the customer to show the token for ${collectTarget.orderToken}.` : ''}
+        description={collectTarget ? `Ask the customer for the 4-digit PIN shown in their app for ${collectTarget.orderToken}. For a counter order, enter the order token.` : ''}
         footer={<><Button variant="ghost" onClick={() => setCollectTarget(null)}>Cancel</Button><Button onClick={collectOrder} isLoading={busyId === collectTarget?.id} disabled={!collectToken.trim()}>Verify & collect</Button></>}
         size="sm"
       >
-        <Input label="Customer order token" placeholder="#ORD-0001" value={collectToken} onChange={event => setCollectToken(event.target.value)} autoFocus onKeyDown={event => { if (event.key === 'Enter' && collectToken.trim()) void collectOrder(); }} />
+        <Input label="Pickup PIN" placeholder="4 digits" autoComplete="off" value={collectToken} onChange={event => setCollectToken(event.target.value)} autoFocus onKeyDown={event => { if (event.key === 'Enter' && collectToken.trim()) void collectOrder(); }} />
       </Modal>
 
       <Modal

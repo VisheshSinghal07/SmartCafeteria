@@ -1,25 +1,26 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
-import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
+import { useFocusEffect, useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { Check, ReceiptText } from 'lucide-react-native';
-import { MenuItem, Order, RootStackParamList } from '../types';
+import { MainTabParamList, MenuItem, Order } from '../types';
 import { useCartStore } from '../store/cartStore';
 import { cafeteriaService } from '../services/cafeteria.service';
 import { realtimeEvents, REALTIME_EVENTS } from '../services/realtimeEvents';
 import { AppText } from '../components/AppText';
 import { Button } from '../components/Button';
 import { Card } from '../components/Card';
+import { ConfirmSheet } from '../components/ConfirmSheet';
 import { Screen, SectionLabel } from '../components/Screen';
 import { StatusBadge } from '../components/StatusBadge';
 import { EmptyState, StepProgress } from '../components/Bits';
 import { colors, spacing, Tone } from '../theme';
 import { formatCurrency, formatTime, getErrorMessage } from '../lib/format';
 
-const FLOW: Order['status'][] = ['PLACED', 'PREPARING', 'READY', 'COLLECTED'];
+const FLOW: Order['status'][] = ['PLACED', 'ACCEPTED', 'PREPARING', 'READY', 'COLLECTED'];
 
 const statusLabel: Record<Order['status'], string> = {
   PLACED: 'Received',
-  ACCEPTED: 'Received',
+  ACCEPTED: 'Accepted',
   PREPARING: 'Preparing',
   READY: 'Ready to collect',
   COLLECTED: 'Collected',
@@ -45,7 +46,7 @@ const placedAt = (iso: string) => {
 
 export const OrdersScreen: React.FC = () => {
   const navigation = useNavigation<any>();
-  const route = useRoute<RouteProp<RootStackParamList, 'Orders'>>();
+  const route = useRoute<RouteProp<MainTabParamList, 'Orders'>>();
   const { add } = useCartStore();
   const [latest, setLatest] = useState<Order[]>([]);
   // Older pages are appended on demand; the newest page is refreshed on realtime events.
@@ -115,37 +116,49 @@ export const OrdersScreen: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    loadOrders();
-    return realtimeEvents.on(REALTIME_EVENTS.cafeteriaOrdersChanged, loadOrders);
-  }, [loadOrders]);
+  useEffect(() => realtimeEvents.on(REALTIME_EVENTS.cafeteriaOrdersChanged, loadOrders), [loadOrders]);
+  // The tab stays mounted, so refresh each time it is opened (e.g. straight after placing an order).
+  useFocusEffect(
+    useCallback(() => {
+      loadOrders();
+    }, [loadOrders])
+  );
 
-  const cancelOrder = (order: Order) => {
-    Alert.alert('Cancel this order?', `${order.orderToken} will be cancelled. You can only do this before the kitchen starts on it.`, [
-      { text: 'Keep order', style: 'cancel' },
-      {
-        text: 'Cancel order',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await cafeteriaService.cancelOrder(order.id);
-            loadOrders();
-          } catch (error) {
-            Alert.alert('Could not cancel', getErrorMessage(error, 'The kitchen may have already started on it.'));
-            loadOrders();
-          }
-        },
-      },
-    ]);
+  const [cancelTarget, setCancelTarget] = useState<Order | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  const openCancel = (order: Order) => {
+    setCancelError(null);
+    setCancelTarget(order);
+    // The kitchen may have accepted it since the list was last loaded.
+    loadOrders();
   };
 
-  const justPlaced = orders.find(o => o.id === route.params?.placedOrderId);
+  const confirmCancel = async () => {
+    if (!cancelTarget) return;
+    setCancelling(true);
+    try {
+      await cafeteriaService.cancelOrder(cancelTarget.id);
+      await loadOrders();
+      setCancelTarget(null);
+    } catch (error) {
+      setCancelError(getErrorMessage(error, 'Please try again.'));
+      loadOrders();
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const justPlaced = orders.find(o => o.id === route.params?.placedOrderId && isActive(o));
   const active = orders.filter(o => isActive(o) && o.id !== justPlaced?.id);
   const past = orders.filter(o => !isActive(o));
+  const latestStatus = orders.find(o => o.id === cancelTarget?.id)?.status;
+  const tooLate = !!latestStatus && latestStatus !== 'PLACED' && latestStatus !== 'CANCELLED';
 
   if (orders.length === 0) {
     return (
-      <Screen>
+      <Screen topInset title="Orders">
         <EmptyState
           icon={ReceiptText}
           title={loaded ? 'No orders yet' : 'Loading your orders…'}
@@ -157,14 +170,28 @@ export const OrdersScreen: React.FC = () => {
   }
 
   return (
-    <Screen bottomSpace={48}>
+    <Screen topInset title="Orders" bottomSpace={48}>
+      <ConfirmSheet
+        visible={!!cancelTarget}
+        title={tooLate ? 'Too late to cancel' : cancelError ? 'Couldn’t cancel' : 'Cancel this order?'}
+        message={
+          tooLate
+            ? `The kitchen has already accepted ${cancelTarget?.orderToken ?? 'this order'}. Ask at the counter if you need help.`
+            : cancelError ?? `${cancelTarget?.orderToken ?? ''} will be cancelled. This can’t be undone.`
+        }
+        confirmLabel={tooLate || cancelError ? undefined : 'Yes, cancel order'}
+        cancelLabel={tooLate || cancelError ? 'OK' : 'Keep my order'}
+        busy={cancelling}
+        onConfirm={confirmCancel}
+        onClose={() => setCancelTarget(null)}
+      />
       {justPlaced && (
         <View style={styles.confirmation}>
           <View style={styles.check}>
             <Check size={22} color={colors.ok} />
           </View>
           <AppText variant="caption" tone="ink3" align="center">
-            Order placed · show this number at the counter
+            Order placed · your order number
           </AppText>
           <AppText variant="display" align="center" style={styles.token}>
             {justPlaced.orderToken}
@@ -175,7 +202,7 @@ export const OrdersScreen: React.FC = () => {
               : 'We’ll bring it to your table when it’s ready'}
           </AppText>
           <View style={styles.confirmationCard}>
-            <OrderCard order={justPlaced} onCancel={cancelOrder} bare />
+            <OrderCard order={justPlaced} onCancel={openCancel} bare />
           </View>
         </View>
       )}
@@ -185,7 +212,7 @@ export const OrdersScreen: React.FC = () => {
           <SectionLabel>In progress</SectionLabel>
           <View style={styles.list}>
             {active.map(order => (
-              <OrderCard key={order.id} order={order} onCancel={cancelOrder} />
+              <OrderCard key={order.id} order={order} onCancel={openCancel} />
             ))}
           </View>
         </>
@@ -223,7 +250,7 @@ interface OrderCardProps {
 }
 
 const OrderCard: React.FC<OrderCardProps> = ({ order, onCancel, onReorder, reordering, onOpenDish, bare }) => {
-  const step = FLOW.indexOf(order.status === 'ACCEPTED' ? 'PLACED' : order.status);
+  const step = FLOW.indexOf(order.status);
   const content = (
     <>
       <View style={styles.header}>
@@ -246,13 +273,30 @@ const OrderCard: React.FC<OrderCardProps> = ({ order, onCancel, onReorder, reord
         <View style={styles.progress}>
           <StepProgress steps={FLOW.length} current={step} />
           <View style={styles.progressLabels}>
-            {['Received', 'Preparing', 'Ready', 'Collected'].map((label, i) => (
+            {['Received', 'Accepted', 'Preparing', 'Ready', 'Collected'].map((label, i) => (
               <AppText key={label} variant="micro" tone={i === step ? 'ink' : 'ink4'}>
                 {label}
               </AppText>
             ))}
           </View>
         </View>
+      )}
+
+      {order.status === 'READY' && order.pickupPin && (
+        <View style={styles.pinBox} accessible accessibilityLabel={`Pickup PIN ${order.pickupPin.split('').join(' ')}`}>
+          <AppText variant="caption" tone="ink2">
+            Tell this PIN at the counter
+          </AppText>
+          <AppText variant="display" style={styles.pin}>
+            {order.pickupPin}
+          </AppText>
+        </View>
+      )}
+
+      {isActive(order) && order.status !== 'READY' && (
+        <AppText variant="caption" tone="ink3" style={styles.note}>
+          {order.status === 'PLACED' ? 'You can cancel until the kitchen accepts it.' : 'Accepted by the kitchen, so it can’t be cancelled.'}
+        </AppText>
       )}
 
       <View style={styles.items}>
@@ -338,6 +382,8 @@ const styles = StyleSheet.create({
   itemRow: { flexDirection: 'row', gap: spacing.md },
   note: { marginTop: spacing.sm },
   cancel: { marginTop: spacing.md },
+  pinBox: { marginTop: spacing.lg, alignItems: 'center', paddingVertical: spacing.md, borderRadius: 12, backgroundColor: colors.okSoft },
+  pin: { fontSize: 44, lineHeight: 52, letterSpacing: 10 },
   older: { marginTop: spacing.lg },
   totalRow: {
     flexDirection: 'row',

@@ -13,7 +13,7 @@ interface ScreenProps {
   children: React.ReactNode;
   /** Adds top safe-area padding — use on tab screens without a native header. */
   topInset?: boolean;
-  /** Extra bottom space so content clears the floating SOS button / sticky bars. */
+  /** Extra bottom space so content clears sticky bars. */
   bottomSpace?: number;
   refreshControl?: React.ReactElement<RefreshControlProps>;
   contentStyle?: StyleProp<ViewStyle>;
@@ -100,10 +100,10 @@ const styles = StyleSheet.create({
 });
 
 /** Bottom action bar that stays above the home indicator. Pair with `bottomSpace` on the Screen. */
-export const StickyFooter: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const StickyFooter: React.FC<{ children: React.ReactNode; aboveTabBar?: boolean }> = ({ children, aboveTabBar }) => {
   const insets = useSafeAreaInsets();
   return (
-    <View style={[footerStyles.bar, { paddingBottom: Math.max(insets.bottom, spacing.lg) }]}>{children}</View>
+    <View style={[footerStyles.bar, { paddingBottom: aboveTabBar ? spacing.md : Math.max(insets.bottom, spacing.lg) }]}>{children}</View>
   );
 };
 

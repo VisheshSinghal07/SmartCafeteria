@@ -2,34 +2,34 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Image, Pressable, StyleSheet, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { ArrowRight, ReceiptText, Search, Soup } from 'lucide-react-native';
-import { cafeteriaService, MenuSort } from '../services/cafeteria.service';
+import { Bell, ChevronRight, Search, SlidersHorizontal, Soup } from 'lucide-react-native';
+import { cafeteriaService } from '../services/cafeteria.service';
 import { realtimeEvents, REALTIME_EVENTS } from '../services/realtimeEvents';
-import { MenuCategory, MenuItem, RootStackParamList } from '../types';
-import { useCartStore, cartCount, cartTotal, maxQuantityFor } from '../store/cartStore';
+import { useLiveRefresh } from '../services/useLiveRefresh';
+import { MenuCategory, MenuItem, Order, RootStackParamList } from '../types';
+import { useCartStore, maxQuantityFor } from '../store/cartStore';
 import { AppText } from '../components/AppText';
 import { Button } from '../components/Button';
 import { Chips } from '../components/Chips';
 import { Field } from '../components/Field';
+import { activeFilterCount, Allergen, FoodFilters, MenuFilterSheet, NO_FILTERS } from '../components/MenuFilterSheet';
 import { isKitchenOpenAt, kitchenHoursLabel, useCampusStore } from '../store/campusStore';
 import { Screen } from '../components/Screen';
 import { EmptyState, Stepper, VegMark } from '../components/Bits';
 import { colors, radius, spacing } from '../theme';
 import { formatCurrency, humanize } from '../lib/format';
 
+/** Orders still on their way to the student, with the wording shown on the status strip. */
+const IN_PROGRESS: Partial<Record<Order['status'], string>> = {
+  PLACED: 'Received',
+  ACCEPTED: 'Accepted',
+  PREPARING: 'Preparing',
+  READY: 'Ready to collect',
+};
+
 type CategoryFilter = 'ALL' | MenuCategory;
-type DietFilter = 'none' | 'dairy' | 'nuts' | 'gluten';
-
-const SORTS: { value: MenuSort; label: string }[] = [
-  { value: 'name', label: 'A–Z' },
-  { value: 'popular', label: 'Popular' },
-  { value: 'rating', label: 'Top rated' },
-  { value: 'price_asc', label: 'Price' },
-  { value: 'calories', label: 'Lightest' },
-];
-
 // "nuts" also covers the specific nuts staff tend to list (peanuts, walnuts, cashew…).
-const ALLERGEN_GROUPS: Record<Exclude<DietFilter, 'none'>, string[]> = {
+const ALLERGEN_GROUPS: Record<Allergen, string[]> = {
   dairy: ['dairy'],
   nuts: ['nuts', 'peanuts', 'walnuts', 'cashew', 'almonds'],
   gluten: ['gluten'],
@@ -41,15 +41,27 @@ export const CafeteriaScreen: React.FC = () => {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { lines, add, setQuantity } = useCartStore();
   const [category, setCategory] = useState<CategoryFilter>('ALL');
-  const [vegOnly, setVegOnly] = useState<'all' | 'veg'>('all');
   const [menu, setMenu] = useState<MenuItem[]>([]);
   const [search, setSearch] = useState('');
-  const [sort, setSort] = useState<MenuSort>('name');
-  const [diet, setDiet] = useState<DietFilter>('none');
+  const [filters, setFilters] = useState<FoodFilters>(NO_FILTERS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const latestRequest = useRef(0);
   const campus = useCampusStore(state => state.settings);
+  const unread = useCampusStore(state => state.unreadNotifications);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const loadOrders = useCallback(() => {
+    cafeteriaService.getMyOrders().then(r => setOrders(r.orders)).catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    loadOrders();
+    return realtimeEvents.on(REALTIME_EVENTS.cafeteriaOrdersChanged, loadOrders);
+  }, [loadOrders]);
+  const activeOrders = orders.filter(o => IN_PROGRESS[o.status]);
+  // A ready order matters most; otherwise show the newest.
+  const current = activeOrders.find(o => o.status === 'READY') ?? activeOrders[0];
+  useLiveRefresh(activeOrders.length > 0);
   const hours = kitchenHoursLabel(campus);
   const kitchenOpen = isKitchenOpenAt(campus, new Date());
 
@@ -59,9 +71,9 @@ export const CafeteriaScreen: React.FC = () => {
     try {
       const result = await cafeteriaService.getMenu({
         search,
-        sort,
-        vegOnly: vegOnly === 'veg',
-        excludeAllergens: diet === 'none' ? undefined : ALLERGEN_GROUPS[diet],
+        sort: filters.sort,
+        vegOnly: filters.vegOnly,
+        excludeAllergens: filters.avoid.flatMap(a => ALLERGEN_GROUPS[a]),
       });
       if (request !== latestRequest.current) return;
       setMenu(result);
@@ -72,7 +84,7 @@ export const CafeteriaScreen: React.FC = () => {
     } finally {
       if (request === latestRequest.current) setLoaded(true);
     }
-  }, [search, sort, vegOnly, diet]);
+  }, [search, filters]);
 
   // Debounced so typing in the search box doesn't fire a request per keystroke.
   useEffect(() => {
@@ -88,7 +100,14 @@ export const CafeteriaScreen: React.FC = () => {
     return true;
   }).sort((a, b) => Number(b.isAvailable) - Number(a.isAvailable));
 
-  const count = cartCount(lines);
+  const filterCount = activeFilterCount(filters);
+  const narrowed = filterCount > 0 || category !== 'ALL' || !!search;
+  const clearAll = () => {
+    setFilters(NO_FILTERS);
+    setCategory('ALL');
+    setSearch('');
+  };
+
   const quantityOf = (id: string) => lines.find(l => l.item.id === id)?.quantity ?? 0;
 
   return (
@@ -97,27 +116,60 @@ export const CafeteriaScreen: React.FC = () => {
         topInset
         title="Cafeteria"
         subtitle={hours ? `Kitchen ${kitchenOpen ? 'open' : 'closed'} · ${hours}` : 'Order ahead and skip the queue'}
-        bottomSpace={count > 0 ? 180 : 120}
+        bottomSpace={32}
         headerRight={
           <Pressable
-            onPress={() => navigation.navigate('Orders')}
+            onPress={() => navigation.navigate('Notifications')}
             accessibilityRole="button"
-            accessibilityLabel="Your orders"
-            style={styles.ordersButton}
+            accessibilityLabel={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
+            style={styles.bellButton}
           >
-            <ReceiptText size={20} color={colors.ink} strokeWidth={1.75} />
+            <Bell size={20} color={colors.ink} strokeWidth={1.75} />
+            {unread > 0 && <View style={styles.badge} />}
           </Pressable>
         }
       >
-        <Field
-          placeholder="Search dishes"
-          value={search}
-          onChangeText={setSearch}
-          returnKeyType="search"
-          autoCorrect={false}
-          accessibilityLabel="Search the menu"
-          leading={<Search size={18} color={colors.ink3} />}
-        />
+        {current && (
+          <Pressable
+            onPress={() => (navigation as any).navigate('Orders')}
+            accessibilityRole="button"
+            accessibilityLabel={`Order ${current.orderToken}, ${IN_PROGRESS[current.status]}. View orders`}
+            style={[styles.orderStrip, current.status === 'READY' && styles.orderStripReady]}
+          >
+            <AppText variant="label" style={styles.stripText} numberOfLines={1}>
+              {current.orderToken} · {IN_PROGRESS[current.status]}
+              {activeOrders.length > 1 ? `  (+${activeOrders.length - 1} more)` : ''}
+            </AppText>
+            <ChevronRight size={18} color={colors.ink} />
+          </Pressable>
+        )}
+
+        <View style={styles.searchRow}>
+          <View style={styles.searchField}>
+            <Field
+              placeholder="Search dishes"
+              value={search}
+              onChangeText={setSearch}
+              returnKeyType="search"
+              autoCorrect={false}
+              accessibilityLabel="Search the menu"
+              leading={<Search size={18} color={colors.ink3} />}
+            />
+          </View>
+          <Pressable
+            onPress={() => setFiltersOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel={filterCount ? `Filters, ${filterCount} on` : 'Filters'}
+            style={[styles.filterButton, filterCount > 0 && styles.filterButtonOn]}
+          >
+            <SlidersHorizontal size={20} color={filterCount > 0 ? colors.onInk : colors.ink} strokeWidth={1.75} />
+            {filterCount > 0 && (
+              <AppText variant="label" tone="onInk">
+                {filterCount}
+              </AppText>
+            )}
+          </Pressable>
+        </View>
 
         <View style={styles.filters}>
           <Chips
@@ -125,26 +177,6 @@ export const CafeteriaScreen: React.FC = () => {
             onChange={setCategory}
             options={CATEGORIES.map(c => ({ value: c, label: c === 'ALL' ? 'Everything' : humanize(c) }))}
           />
-          <Chips
-            value={vegOnly}
-            onChange={setVegOnly}
-            scroll={false}
-            options={[
-              { value: 'all', label: 'Veg & non-veg' },
-              { value: 'veg', label: 'Veg only' },
-            ]}
-          />
-          <Chips
-            value={diet}
-            onChange={setDiet}
-            options={[
-              { value: 'none', label: 'Any ingredients' },
-              { value: 'dairy', label: 'Dairy-free' },
-              { value: 'nuts', label: 'Nut-free' },
-              { value: 'gluten', label: 'Gluten-free' },
-            ]}
-          />
-          <Chips value={sort} onChange={setSort} options={SORTS} />
         </View>
 
         {items.length === 0 ? (
@@ -152,9 +184,15 @@ export const CafeteriaScreen: React.FC = () => {
             icon={Soup}
             title={!loaded ? 'Loading the menu…' : failed ? 'Couldn’t load the menu' : 'Nothing matches'}
             description={
-              !loaded ? 'One moment.' : failed ? 'Check your connection and try again.' : 'Try another category, or clear the search and filters.'
+              !loaded ? 'One moment.' : failed ? 'Check your connection and try again.' : 'Try another category or filter.'
             }
-            action={loaded && failed ? <Button title="Try again" variant="secondary" onPress={loadMenu} /> : undefined}
+            action={
+              !loaded ? undefined : failed ? (
+                <Button title="Try again" variant="secondary" onPress={loadMenu} />
+              ) : narrowed ? (
+                <Button title="Clear filters" variant="secondary" onPress={clearAll} />
+              ) : undefined
+            }
           />
         ) : (
           <View style={styles.menu}>
@@ -173,24 +211,13 @@ export const CafeteriaScreen: React.FC = () => {
         )}
       </Screen>
 
-      {count > 0 && (
-        <Pressable
-          onPress={() => navigation.navigate('Cart')}
-          accessibilityRole="button"
-          accessibilityLabel={`View order, ${count} items`}
-          style={({ pressed }) => [styles.cartBar, pressed && { backgroundColor: '#33312D' }]}
-        >
-          <View>
-            <AppText variant="label" tone="onInk">
-              {count} {count === 1 ? 'item' : 'items'} · {formatCurrency(cartTotal(lines))}
-            </AppText>
-            <AppText variant="caption" style={styles.cartHint}>
-              Review and place order
-            </AppText>
-          </View>
-          <ArrowRight size={20} color={colors.onInk} />
-        </Pressable>
-      )}
+      <MenuFilterSheet
+        visible={filtersOpen}
+        filters={filters}
+        resultCount={items.length}
+        onChange={setFilters}
+        onClose={() => setFiltersOpen(false)}
+      />
     </View>
   );
 };
@@ -275,7 +302,22 @@ const MenuRow: React.FC<MenuRowProps> = ({ item, quantity, last, onOpen, onAdd, 
 
 const styles = StyleSheet.create({
   flex: { flex: 1, backgroundColor: colors.canvas },
-  ordersButton: {
+  badge: { position: 'absolute', top: 8, right: 9, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.critical },
+  orderStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    minHeight: 48,
+    paddingHorizontal: spacing.lg,
+    marginBottom: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.sunken,
+  },
+  orderStripReady: { backgroundColor: colors.okSoft, borderColor: colors.ok },
+  stripText: { flex: 1 },
+  bellButton: {
     width: 44,
     height: 44,
     borderRadius: 22,
@@ -285,7 +327,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  filters: { gap: spacing.sm, marginBottom: spacing.xl },
+  searchRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
+  searchField: { flex: 1 },
+  filterButton: {
+    minWidth: 50,
+    height: 50,
+    paddingHorizontal: 12,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  filterButtonOn: { backgroundColor: colors.ink, borderColor: colors.ink },
+  filters: { marginBottom: spacing.xl },
   menu: {
     backgroundColor: colors.surface,
     borderRadius: radius.lg,
@@ -313,18 +371,4 @@ const styles = StyleSheet.create({
     borderColor: colors.lineStrong,
     justifyContent: 'center',
   },
-  cartBar: {
-    position: 'absolute',
-    left: spacing.screen,
-    right: 92,
-    bottom: 16,
-    minHeight: 60,
-    borderRadius: radius.lg,
-    backgroundColor: colors.ink,
-    paddingHorizontal: spacing.lg,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  cartHint: { color: 'rgba(255,255,255,0.65)', marginTop: 1 },
 });

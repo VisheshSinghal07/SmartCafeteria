@@ -103,6 +103,8 @@ export const useAuthStore = create<AuthState>(set => ({
 // between the two modules — api.ts only knows "something can handle this",
 // not about the store itself.
 setUnauthorizedHandler(() => {
+  // Drop the old session's socket too, or the next sign-in would reuse the dead one.
+  disconnectSocket();
   useAuthStore.setState({ user: null, isAuthenticated: false });
 });
 

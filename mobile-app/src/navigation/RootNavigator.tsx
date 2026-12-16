@@ -4,8 +4,6 @@ import { RootStackParamList } from '../types';
 import { AuthNavigator } from './AuthNavigator';
 import { BottomTabNavigator } from './BottomTabNavigator';
 import { MenuDetailScreen } from '../screens/MenuDetailScreen';
-import { CartScreen } from '../screens/CartScreen';
-import { OrdersScreen } from '../screens/OrdersScreen';
 import { NotificationsScreen } from '../screens/NotificationsScreen';
 import { SessionsScreen } from '../screens/SessionsScreen';
 import { HistoryScreen } from '../screens/HistoryScreen';
@@ -35,11 +33,9 @@ export const RootNavigator: React.FC = () => {
         <>
           <Stack.Screen name="Main" component={BottomTabNavigator} options={{ headerShown: false }} />
           <Stack.Screen name="MenuDetail" component={MenuDetailScreen} options={{ title: '' }} />
-          <Stack.Screen name="Cart" component={CartScreen} options={{ title: 'Your order' }} />
           <Stack.Screen name="Notifications" component={NotificationsScreen} options={{ title: 'Notifications' }} />
           <Stack.Screen name="Sessions" component={SessionsScreen} options={{ title: 'Signed-in devices' }} />
           <Stack.Screen name="History" component={HistoryScreen} options={{ title: 'History' }} />
-          <Stack.Screen name="Orders" component={OrdersScreen} options={{ title: 'Orders' }} />
         </>
       )}
     </Stack.Navigator>

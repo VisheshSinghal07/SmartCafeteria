@@ -1,6 +1,7 @@
 import { io, Socket } from 'socket.io-client';
 import { tokenStorage, API_BASE_URL } from './api';
 import { realtimeEvents, REALTIME_EVENTS } from './realtimeEvents';
+import { authService } from './auth.service';
 
 // The socket server is attached to the same HTTP server as the REST API,
 // one level up from the versioned /api/v1 prefix.
@@ -80,7 +81,19 @@ export const connectSocket = async (): Promise<Socket | null> => {
 
   // The server refuses the handshake for a deactivated account: sign out instead of retrying forever.
   socket.on('connect_error', (error: Error) => {
-    if (/deactivated/i.test(error.message)) realtimeEvents.emit('account-deactivated');
+    if (/deactivated/i.test(error.message)) {
+      realtimeEvents.emit('account-deactivated');
+      return;
+    }
+    // socket.io gives up after a refused handshake, usually an expired access token. An ordinary
+    // request renews the token, then we try again.
+    const refused = socket;
+    if (!refused || refused.active) return;
+    setTimeout(async () => {
+      if (socket !== refused) return;
+      await authService.getMe().catch(() => undefined);
+      if (socket === refused) refused.connect();
+    }, 5000);
   });
 
   socket.on('order:new', () => realtimeEvents.emit(REALTIME_EVENTS.cafeteriaOrdersChanged));

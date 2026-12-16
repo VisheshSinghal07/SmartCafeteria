@@ -1,3 +1,4 @@
+import { pickupPin } from '../src/modules/cafeteria/pickupPin';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import { randomUUID } from 'crypto';
@@ -33,11 +34,9 @@ const order = (token: string, menuItemId: string, quantity = 1, extra: object = 
 const setStatus = (token: string, id: string, status: string) =>
   request(app).patch(`/api/v1/cafeteria/orders/${id}/status`).set('Authorization', authed(token)).send({ status });
 
-/** Hands a READY order over the way the counter does: with the customer's order token. */
-const collect = async (id: string) => {
-  const { orderToken } = await prisma.order.findUniqueOrThrow({ where: { id } });
-  return request(app).post(`/api/v1/cafeteria/orders/${id}/collect`).set('Authorization', authed(staffToken)).send({ orderToken });
-};
+/** Hands a READY order over the way the counter does: with the customer's PIN. */
+const collect = async (id: string) =>
+  request(app).post(`/api/v1/cafeteria/orders/${id}/collect`).set('Authorization', authed(staffToken)).send({ pin: pickupPin(id) });
 
 describe('stock', () => {
   it('claims stock on order, sells out at zero, and restores it on cancel', async () => {
@@ -73,6 +72,28 @@ describe('order status flow', () => {
     expect(back.status).toBe(409);
     expect((await setStatus(staffToken, id, 'READY')).status).toBe(200);
     expect((await collect(id)).status).toBe(200);
+  });
+});
+
+describe('pickup PIN', () => {
+  it('is shown only to the customer once ready, and is needed to collect', async () => {
+    const student = await createStudent();
+    const id = (await order(student.accessToken, plain.id)).body.data.id;
+    const read = (token: string) => request(app).get(`/api/v1/cafeteria/orders/${id}`).set('Authorization', authed(token));
+
+    expect((await read(student.accessToken)).body.data.pickupPin).toBeUndefined();
+    await setStatus(staffToken, id, 'READY');
+    expect((await read(student.accessToken)).body.data.pickupPin).toBe(pickupPin(id));
+    expect((await read(staffToken)).body.data.pickupPin).toBeUndefined();
+
+    const attempt = (body: object) =>
+      request(app).post(`/api/v1/cafeteria/orders/${id}/collect`).set('Authorization', authed(staffToken)).send(body);
+    const wrong = String((Number(pickupPin(id)) + 1) % 10000).padStart(4, '0');
+    expect((await attempt({ pin: wrong })).status).toBe(409);
+    // The order token alone isn't enough for an app order.
+    const token = (await read(student.accessToken)).body.data.orderToken;
+    expect((await attempt({ orderToken: token })).status).toBe(409);
+    expect((await attempt({ pin: pickupPin(id) })).status).toBe(200);
   });
 });
 

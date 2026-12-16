@@ -65,6 +65,8 @@ export interface Order {
   orderType: 'PICKUP' | 'DINE_IN';
   tableNumber?: string;
   orderToken: string;
+  /** Sent only to the customer, while the order is ready. */
+  pickupPin?: string;
   status: 'PLACED' | 'ACCEPTED' | 'PREPARING' | 'READY' | 'COLLECTED' | 'CANCELLED';
   pickupTime?: string;
   totalAmount: number;
@@ -93,17 +95,16 @@ export type RootStackParamList = {
   Auth: undefined;
   Main: undefined;
   MenuDetail: { item: MenuItem };
-  Cart: undefined;
   OrderTrack: { order?: Order };
-  Orders: { placedOrderId?: string } | undefined;
   Notifications: undefined;
   Sessions: undefined;
   History: undefined;
 };
 
 export type MainTabParamList = {
-  HomeTab: undefined;
   CafeteriaTab: undefined;
+  Cart: undefined;
+  Orders: { placedOrderId?: string } | undefined;
   ProfileTab: undefined;
 };
 

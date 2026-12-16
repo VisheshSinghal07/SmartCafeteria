@@ -87,8 +87,8 @@ export const cafeteriaService = {
     return res.data.data;
   },
 
-  collectOrder: async (id: string, orderToken: string): Promise<Order> => {
-    const res = await api.post<ApiResponse<Order>>(`/cafeteria/orders/${id}/collect`, { orderToken });
+  collectOrder: async (id: string, code: string): Promise<Order> => {
+    const res = await api.post<ApiResponse<Order>>(`/cafeteria/orders/${id}/collect`, /^\d{4}$/.test(code.trim()) ? { pin: code.trim() } : { orderToken: code.trim() });
     return res.data.data;
   },
 };
