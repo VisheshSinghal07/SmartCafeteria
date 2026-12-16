@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
-import { useAuthStore } from '../store/authStore';
+import { useAuthStore, APP_ONLY_MESSAGE } from '../store/authStore';
 import { getDefaultRouteForRole } from '../routes/ProtectedRoute';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Field';
@@ -10,7 +10,6 @@ import { cn, getErrorMessage } from '../lib/utils';
 const demoAccounts = [
   { label: 'Administrator', email: 'admin@smartcampus.edu' },
   { label: 'Cafeteria staff', email: 'cafeteria@smartcampus.edu' },
-  { label: 'Faculty', email: 'faculty@smartcampus.edu' },
 ];
 
 export const LoginPage: React.FC = () => {
@@ -28,7 +27,11 @@ export const LoginPage: React.FC = () => {
       await login(email, password);
       navigate(getDefaultRouteForRole(useAuthStore.getState().user?.role));
     } catch (err) {
-      setError(getErrorMessage(err, 'We couldn’t sign you in. Check your email and password.'));
+      setError(
+        err instanceof Error && err.message === APP_ONLY_MESSAGE
+          ? APP_ONLY_MESSAGE
+          : getErrorMessage(err, 'We couldn’t sign you in. Check your email and password.')
+      );
     }
   };
 

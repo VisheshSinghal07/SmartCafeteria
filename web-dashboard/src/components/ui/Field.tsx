@@ -1,5 +1,5 @@
 import React, { useId, useState } from 'react';
-import { ChevronDown, Eye, EyeOff } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
 const controlStyles =
@@ -66,33 +66,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
 );
 Input.displayName = 'Input';
 
-interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
-  label?: string;
-  hint?: string;
-}
-
-export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
-  ({ label, hint, className, id, children, ...props }, ref) => {
-    const autoId = useId();
-    const selectId = id || autoId;
-    return (
-      <FieldWrapper label={label} hint={hint} id={selectId}>
-        <div className="relative">
-          <select
-            ref={ref}
-            id={selectId}
-            className={cn(controlStyles, 'h-10 appearance-none pr-9 cursor-pointer', className)}
-            {...props}
-          >
-            {children}
-          </select>
-          <ChevronDown className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-ink-3 pointer-events-none" />
-        </div>
-      </FieldWrapper>
-    );
-  }
-);
-Select.displayName = 'Select';
+export { Select } from './Select';
 
 interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
   label?: string;

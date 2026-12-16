@@ -7,10 +7,6 @@ export const getDefaultRouteForRole = (role?: Role): string => {
   switch (role) {
     case 'CAFETERIA_STAFF':
       return '/cafeteria';
-    case 'FACULTY':
-    case 'STUDENT':
-      // The dashboard is for staff; other accounts only get their own history.
-      return '/history';
     case 'ADMIN':
     default:
       return '/';

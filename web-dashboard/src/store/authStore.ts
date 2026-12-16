@@ -16,6 +16,10 @@ interface AuthState {
   hasRole: (roles: Role[]) => boolean;
 }
 
+/** The panel is for running the cafeteria. Everyone else orders in the phone app. */
+const canUsePanel = (user: User | null) => user?.role === 'ADMIN' || user?.role === 'CAFETERIA_STAFF';
+export const APP_ONLY_MESSAGE = 'This panel is for cafeteria staff and administrators. Please use the phone app to order.';
+
 const readStoredUser = (): User | null => {
   try {
     return JSON.parse(localStorage.getItem(USER_STORAGE_KEY) || 'null');
@@ -33,6 +37,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ isLoading: true });
     try {
       const { user, accessToken, refreshToken } = await authService.login(email, password);
+      if (!canUsePanel(user)) {
+        await authService.logout(refreshToken);
+        throw new Error(APP_ONLY_MESSAGE);
+      }
       tokenStorage.setTokens(accessToken, refreshToken);
       localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
       set({ user, isAuthenticated: true, isLoading: false });
@@ -58,6 +66,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
     try {
       const user = await authService.getMe();
+      // Covers a session saved before this rule, or an account whose role was changed.
+      if (!canUsePanel(user)) throw new Error(APP_ONLY_MESSAGE);
       localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
       set({ user, isAuthenticated: true });
       connectSocket();
@@ -70,6 +80,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   refreshUser: async () => {
     try {
       const user = await authService.getMe();
+      if (!canUsePanel(user)) return void get().logout();
       localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
       set({ user });
     } catch {

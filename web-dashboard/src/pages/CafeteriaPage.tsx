@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChefHat, Plus, Printer, Search, Soup, Star } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChefHat, ChevronsUpDown, Plus, Printer, Search, Soup, Star } from 'lucide-react';
 import { cafeteriaService, MenuItemInput, OrderSearch } from '../services/cafeteria.service';
 import { REALTIME_EVENTS } from '../services/socket';
 import { CafeteriaStats, CampusSettings, MenuCategory, MenuItem, MenuReview, Order, OrderStatus } from '../types';
@@ -7,12 +7,14 @@ import { settingsService } from '../services/settings.service';
 import { Card } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
-import { Input, Select, Switch, Textarea } from '../components/ui/Field';
+import { Input, Select, Textarea } from '../components/ui/Field';
 import { Modal, ConfirmDialog } from '../components/ui/Modal';
 import { Segmented, Tabs } from '../components/ui/Tabs';
 import { Table, THead, TBody, TR, TH, TD } from '../components/ui/Table';
-import { EmptyState, PageHeader, Skeleton, SkeletonRows } from '../components/ui/Feedback';
+import { EmptyState, Skeleton, SkeletonRows } from '../components/ui/Feedback';
 import { toast } from '../components/ui/Toast';
+import { playChime } from '../lib/chime';
+import { SoundControl, useSoundSetting } from '../components/common/SoundControl';
 import { orderLabel, orderNextAction, orderTone } from '../lib/status';
 import { cn, formatCurrency, formatDate, formatTime, getErrorMessage, humanize, timeAgo } from '../lib/utils';
 import { CafeteriaCounter } from '../components/CafeteriaCounter';
@@ -29,6 +31,8 @@ const columns: { title: string; statuses: OrderStatus[]; empty: string }[] = [
   { title: 'Preparing', statuses: ['PREPARING'], empty: 'Nothing on the stove.' },
   { title: 'Ready', statuses: ['READY'], empty: 'Nothing waiting at the counter.' },
 ];
+
+type MenuSortKey = 'name' | 'price' | 'stock' | 'status';
 
 interface MenuForm {
   id?: string;
@@ -138,6 +142,13 @@ export const CafeteriaPage: React.FC = () => {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Order | null>(null);
   const [cancelReason, setCancelReason] = useState('');
+  // The one order on the board whose customer and price details are showing.
+  const [openOrderId, setOpenOrderId] = useState<string | null>(null);
+  const [orderSearch, setOrderSearch] = useState('');
+  // 'ALL' shows the board side by side; a stage title shows only that stage, full width.
+  const [stage, setStage] = useState('ALL');
+  // Oldest first by default, the order the kitchen should cook in. Remembered on this computer.
+  const [newestFirst, setNewestFirst] = useState(() => localStorage.getItem('order-sort') === 'newest');
   const [collectTarget, setCollectTarget] = useState<Order | null>(null);
   const [collectToken, setCollectToken] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | MenuCategory>('ALL');
@@ -145,13 +156,14 @@ export const CafeteriaPage: React.FC = () => {
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [stats, setStats] = useState<CafeteriaStats | null>(null);
-  const [showRemoved, setShowRemoved] = useState(false);
+  const [menuView, setMenuView] = useState<'all' | 'soldout' | 'removed'>('all');
+  const showRemoved = menuView === 'removed';
   const [removeTarget, setRemoveTarget] = useState<MenuItem | null>(null);
   const [reviewsFor, setReviewsFor] = useState<MenuItem | null>(null);
   const [reviews, setReviews] = useState<MenuReview[] | null>(null);
   const [settings, setSettings] = useState<CampusSettings | null>(null);
   const [menuSearch, setMenuSearch] = useState('');
-  const [menuSort, setMenuSort] = useState<'name' | 'price' | 'rating' | 'stock'>('name');
+  const [menuSort, setMenuSort] = useState<{ by: MenuSortKey; descending: boolean }>({ by: 'name', descending: false });
 
   // History is queried on the server (search, status, dates, paging) rather than filtered from the live list.
   const [historyStatus, setHistoryStatus] = useState<'ALL' | Exclude<OrderStatus, 'PLACED'>>('ALL');
@@ -227,6 +239,16 @@ export const CafeteriaPage: React.FC = () => {
     };
   }, [section, loadRecentOrders]);
 
+  // A chime for each new order that needs approval. Orders already there when the page opens stay quiet.
+  const [sound, setSound] = useSoundSetting();
+  const seenOrders = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (loading) return;
+    const waiting = orders.filter(o => o.status === 'PLACED').map(o => o.id);
+    const isNew = !!seenOrders.current && waiting.some(id => !seenOrders.current!.has(id));
+    seenOrders.current = new Set([...(seenOrders.current ?? []), ...waiting]);
+    if (isNew && !sound.muted) playChime(sound.volume);
+  }, [orders, loading, sound]);
   const loadOrders = useCallback(async () => {
     try {
       setOrders(await cafeteriaService.getOrders(true));
@@ -300,17 +322,51 @@ export const CafeteriaPage: React.FC = () => {
   const liveOrders = orders.filter(o => ['PLACED', 'ACCEPTED', 'PREPARING', 'READY'].includes(o.status));
   const needle = menuSearch.trim().toLowerCase();
   const visibleMenu = menu
-    .filter(m => (categoryFilter === 'ALL' || m.category === categoryFilter) && (!needle || m.name.toLowerCase().includes(needle)))
-    .sort((a, b) =>
-      menuSort === 'price'
-        ? a.price - b.price
-        : menuSort === 'rating'
-          ? b.rating - a.rating
-          : menuSort === 'stock'
-            ? (a.stock ?? Infinity) - (b.stock ?? Infinity)
-            : a.name.localeCompare(b.name)
+    .filter(m =>
+        (menuView === 'removed' ? m.isArchived : !m.isArchived && (menuView === 'all' || !m.isAvailable)) &&
+        (categoryFilter === 'ALL' || m.category === categoryFilter) &&
+        (!needle || m.name.toLowerCase().includes(needle)))
+    .sort((a, b) => {
+      // Dishes without a limit count as having the most left; sold out sorts before available.
+      const order =
+        menuSort.by === 'price'
+          ? a.price - b.price
+          : menuSort.by === 'stock'
+            ? (a.stock ?? 1e9) - (b.stock ?? 1e9)
+            : menuSort.by === 'status'
+              ? Number(a.isAvailable) - Number(b.isAvailable)
+              : a.name.localeCompare(b.name);
+      return (menuSort.descending ? -order : order) || a.name.localeCompare(b.name);
+    });
+  /** A column heading that sorts by it; clicking again reverses the order. */
+  const sortHeading = (by: MenuSortKey, label: string, className?: string) => {
+    const active = menuSort.by === by;
+    const Arrow = !active ? ChevronsUpDown : menuSort.descending ? ArrowDown : ArrowUp;
+    return (
+      <TH className={className} aria-sort={active ? (menuSort.descending ? 'descending' : 'ascending') : 'none'}>
+        <button
+          type="button"
+          onClick={() => setMenuSort({ by, descending: active && !menuSort.descending })}
+          className={cn('inline-flex items-center gap-1 hover:text-ink', active && 'text-ink')}
+        >
+          {label}
+          <Arrow className={cn('w-3.5 h-3.5', !active && 'text-ink-4')} aria-hidden />
+        </button>
+      </TH>
     );
+  };
   const unavailableCount = menu.filter(m => !m.isAvailable && !m.isArchived).length;
+  const listedCount = menu.filter(m => !m.isArchived).length;
+
+  const clock = new Date().toTimeString().slice(0, 5);
+  const kitchenClosed =
+    !!settings?.cafeteriaOpensAt && !!settings.cafeteriaClosesAt && (clock < settings.cafeteriaOpensAt || clock > settings.cafeteriaClosesAt);
+
+  // "12", "0012" and "#ORD-0012" all find order 12; a counter order's call number works too.
+  const wanted = orderSearch.replace(/\D/g, '').replace(/^0+/, '');
+  const matchesSearch = (o: Order) =>
+    !orderSearch.trim() ||
+    (!!wanted && (o.orderToken.replace(/\D/g, '').replace(/^0+/, '').includes(wanted) || String(o.callNumber ?? '') === wanted));
 
   const advanceOrder = async (order: Order, status: OrderStatus) => {
     if (status === 'COLLECTED') {
@@ -491,30 +547,25 @@ export const CafeteriaPage: React.FC = () => {
 
   return (
     <>
-      <PageHeader
-        eyebrow="Operations"
-        title="Cafeteria"
-        description="Incoming orders, the kitchen queue and today’s menu."
-        actions={
-          section === 'menu' && (
-            <Button size="sm" onClick={() => setForm(emptyForm)}>
-              <Plus className="w-4 h-4" /> Add item
-            </Button>
-          )
-        }
-      />
-
-      <Tabs
-        className="mb-6"
-        value={section}
-        onChange={setSection}
-        items={[
-          { value: 'live', label: 'Live orders', count: liveOrders.length },
-          { value: 'counter', label: 'Counter billing' },
-          { value: 'history', label: 'History' },
-          { value: 'menu', label: 'Menu', count: menu.length },
-        ]}
-      />
+      <div className="flex items-end gap-3 mb-3">
+        <Tabs
+          className="flex-1 min-w-0"
+          value={section}
+          onChange={setSection}
+          items={[
+            { value: 'live', label: 'Live orders', count: liveOrders.length },
+            { value: 'counter', label: 'Counter billing' },
+            { value: 'history', label: 'History' },
+            { value: 'menu', label: 'Menu', count: listedCount },
+          ]}
+        />
+        <SoundControl sound={sound} onChange={setSound} className="shrink-0 mb-1" />
+        {section === 'menu' && (
+          <Button size="sm" className="shrink-0 mb-1" onClick={() => setForm(emptyForm)}>
+            <Plus className="w-4 h-4" /> Add item
+          </Button>
+        )}
+      </div>
 
       <div hidden={section !== 'counter'}>
         {lastBill && (
@@ -539,13 +590,157 @@ export const CafeteriaPage: React.FC = () => {
         </div>
       </div>
 
-      {section === 'live' && settings && settings.cafeteriaOpensAt && settings.cafeteriaClosesAt && (
-        <p className="text-[13px] text-ink-3 mb-3">
-          Kitchen hours {settings.cafeteriaOpensAt}–{settings.cafeteriaClosesAt}. Orders outside these hours are refused; change them in Settings.
+      {/* Only what needs acting on: a closed kitchen, or dishes about to run out. */}
+      {section === 'live' && kitchenClosed && (
+        <p className="mb-3 rounded-lg bg-warn-soft px-3 py-2 text-[13px] text-warn">
+          The kitchen is closed, so new orders are refused. Hours: {settings?.cafeteriaOpensAt}–{settings?.cafeteriaClosesAt}.
         </p>
       )}
+      {section === 'live' && !!stats?.lowStock.length && (
+        <p className="mb-3 text-[13px] text-ink-3">Running low: {stats.lowStock.map(i => `${i.name} (${i.stock})`).join(', ')}</p>
+      )}
 
-      {section === 'live' && stats && (
+      {section === 'live' && (
+        <div className="flex flex-wrap items-center gap-2 mb-3">
+          <div className="w-full sm:w-72">
+            <Input
+              aria-label="Find an order by number"
+              inputMode="numeric"
+              placeholder="Order number"
+              leading={<Search className="w-4 h-4" aria-hidden />}
+              value={orderSearch}
+              onChange={e => setOrderSearch(e.target.value)}
+              onKeyDown={e => e.key === 'Escape' && setOrderSearch('')}
+            />
+          </div>
+          <div className="w-44">
+            <Select
+              aria-label="Order of the cards"
+              value={newestFirst ? 'newest' : 'oldest'}
+              onChange={e => {
+                setNewestFirst(e.target.value === 'newest');
+                localStorage.setItem('order-sort', e.target.value);
+              }}
+            >
+              <option value="oldest">Oldest first</option>
+              <option value="newest">Newest first</option>
+            </Select>
+          </div>
+          {orderSearch && (
+            <Button size="sm" variant="ghost" onClick={() => setOrderSearch('')}>
+              Clear
+            </Button>
+          )}
+          <Segmented
+            className="sm:ml-auto max-w-full overflow-x-auto"
+            value={stage}
+            onChange={setStage}
+            items={[
+              { value: 'ALL', label: 'All', count: orders.filter(o => columns.some(c => c.statuses.includes(o.status))).length },
+              ...columns.map(c => ({ value: c.title, label: c.title, count: orders.filter(o => c.statuses.includes(o.status)).length })),
+            ]}
+          />
+        </div>
+      )}
+
+      {section === 'live' && (
+        <div className={stage === 'ALL' ? 'grid gap-3 sm:grid-cols-2 lg:grid-cols-4 items-start' : 'grid gap-3'}>
+          {columns.filter(c => stage === 'ALL' || c.title === stage).map(column => {
+            const columnOrders = liveOrders
+              .filter(o => column.statuses.includes(o.status) && matchesSearch(o))
+              .sort((a, b) => (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * (newestFirst ? -1 : 1));
+            return (
+              <section key={column.title} className="rounded-xl bg-sunken/60 border border-line p-2">
+                <header className="flex items-center justify-between px-2.5 pt-1.5 pb-3">
+                  <h2 className="text-sm font-medium text-ink">{column.title}</h2>
+                  <span className="text-xs text-ink-3 tabular">{columnOrders.length}</span>
+                </header>
+                <div className={stage === 'ALL' || columnOrders.length === 0 ? 'space-y-2' : 'grid gap-2 items-start sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5'}>
+                  {loading ? (
+                    <Skeleton className="h-40 w-full rounded-lg" />
+                  ) : columnOrders.length === 0 ? (
+                    <p className="text-[13px] text-ink-4 text-center py-6">{orderSearch.trim() ? 'No match.' : column.empty}</p>
+                  ) : (
+                    columnOrders.map(order => {
+                      const next = orderNextAction[order.status];
+                      const open = openOrderId === order.id;
+                      return (
+                        <article
+                          key={order.id}
+                          onClick={() => setOpenOrderId(open ? null : order.id)}
+                          className={cn('bg-surface border rounded-lg cursor-pointer', open ? 'border-ink' : 'border-line')}
+                        >
+                          <div className="p-3">
+                            <button type="button" aria-expanded={open} className="w-full flex items-start justify-between gap-3 text-left">
+                              <span className="font-mono text-base font-semibold text-ink">
+                                {order.orderToken}
+                                {order.callNumber != null && <span className="ml-2">Call {order.callNumber}</span>}
+                              </span>
+                              <span className="text-xs text-ink-3 whitespace-nowrap pt-0.5">{timeAgo(order.createdAt)}</span>
+                            </button>
+                            <p className="mt-0.5 text-[13px] font-medium text-ink-2">
+                              {order.orderType === 'DINE_IN'
+                                ? `Dine in${order.tableNumber ? ` · Table ${order.tableNumber}` : ''}`
+                                : `Pickup${order.pickupTime ? ` · ${formatTime(order.pickupTime)}` : ''}`}
+                            </p>
+                            <ul className="mt-2 space-y-0.5 text-sm text-ink">
+                              {order.orderItems?.map(item => (
+                                <li key={item.id} className="flex justify-between gap-3">
+                                  <span>
+                                    <span className="font-semibold tabular">{item.quantity}×</span> {item.menuItem?.name}
+                                  </span>
+                                  {open && <span className="text-ink-3 tabular">{formatCurrency(item.unitPrice * item.quantity)}</span>}
+                                </li>
+                              ))}
+                            </ul>
+                            {order.note && <p className="mt-2 text-[13px] text-warn bg-warn-soft rounded-md px-2.5 py-1.5">{order.note}</p>}
+                            {open && (
+                              <dl className="mt-3 pt-2 border-t border-line space-y-1 text-[13px]">
+                                {[
+                                  ['Customer', order.user?.name ?? 'Walk-in'],
+                                  ['Ordered', order.source === 'COUNTER' ? 'At the counter' : 'In the app'],
+                                  ['Total', formatCurrency(order.totalAmount)],
+                                ].map(([label, value]) => (
+                                  <div key={label} className="flex justify-between gap-3">
+                                    <dt className="text-ink-3">{label}</dt>
+                                    <dd className="text-ink">{value}</dd>
+                                  </div>
+                                ))}
+                              </dl>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-end gap-1 px-3 py-2 border-t border-line" onClick={e => e.stopPropagation()}>
+                            {open && order.status !== 'PLACED' && (
+                              <Button size="icon" variant="ghost" className="mr-auto" onClick={() => printKitchenReceipt(order)} aria-label={`Reprint ${order.orderToken}`}>
+                                <Printer className="w-4 h-4" />
+                              </Button>
+                            )}
+                            <Button size="sm" variant="ghost" onClick={() => openCancellation(order)}>
+                              {order.status === 'PLACED' ? 'Reject' : 'Cancel'}
+                            </Button>
+                            {next && (
+                              <Button
+                                size="sm"
+                                variant={order.status === 'READY' ? 'secondary' : 'primary'}
+                                isLoading={busyId === order.id}
+                                onClick={() => advanceOrder(order, next.status)}
+                              >
+                                {next.label}
+                              </Button>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
+
+      {section === 'history' && stats && (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 mb-4">
           {[
             { label: 'Orders today', value: String(stats.today.orders) },
@@ -564,98 +759,6 @@ export const CafeteriaPage: React.FC = () => {
               <p className="mt-1 font-serif text-[24px] leading-tight text-ink tabular truncate">{tile.value}</p>
             </Card>
           ))}
-          {stats.lowStock.length > 0 && (
-            <p className="sm:col-span-2 lg:col-span-4 text-[13px] text-ink-3">
-              Running low: {stats.lowStock.map(i => `${i.name} (${i.stock})`).join(', ')}
-            </p>
-          )}
-        </div>
-      )}
-
-      {section === 'live' && (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4 items-start">
-          {columns.map(column => {
-            const columnOrders = liveOrders
-              .filter(o => column.statuses.includes(o.status))
-              .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-            return (
-              <section key={column.title} className="rounded-xl bg-sunken/60 border border-line p-2">
-                <header className="flex items-center justify-between px-2.5 pt-1.5 pb-3">
-                  <h2 className="text-sm font-medium text-ink">{column.title}</h2>
-                  <span className="text-xs text-ink-3 tabular">{columnOrders.length}</span>
-                </header>
-                <div className="space-y-2">
-                  {loading ? (
-                    <Skeleton className="h-40 w-full rounded-lg" />
-                  ) : columnOrders.length === 0 ? (
-                    <p className="text-[13px] text-ink-4 text-center py-10">{column.empty}</p>
-                  ) : (
-                    columnOrders.map(order => {
-                      const next = orderNextAction[order.status];
-                      return (
-                        <article key={order.id} className="bg-surface border border-line rounded-lg">
-                          <div className="p-4">
-                            <div className="flex items-start justify-between gap-3">
-                              <div>
-                                <p className="font-mono text-[15px] text-ink">{order.orderToken}</p>
-                                {order.callNumber != null && <p className="mt-1 text-lg font-semibold tabular">Call {order.callNumber}</p>}
-                                <p className="text-[13px] text-ink-2 mt-0.5">{order.user?.name ?? 'Walk-in'}</p>
-                                <Badge tone={order.source === 'COUNTER' ? 'neutral' : 'info'}>{order.source === 'COUNTER' ? 'Counter' : 'Online'}</Badge>
-                              </div>
-                              <div className="text-right">
-                                <p className="text-xs text-ink-2">
-                                  {order.orderType === 'DINE_IN'
-                                    ? `Dine in${order.tableNumber ? ` · Table ${order.tableNumber}` : ''}`
-                                    : `Pickup${order.pickupTime ? ` · ${formatTime(order.pickupTime)}` : ''}`}
-                                </p>
-                                <p className="text-xs text-ink-4 mt-0.5">{timeAgo(order.createdAt)}</p>
-                              </div>
-                            </div>
-                            <ul className="mt-3.5 space-y-1.5 text-[13px]">
-                              {order.orderItems?.map(item => (
-                                <li key={item.id} className="flex justify-between gap-3">
-                                  <span className="text-ink">
-                                    <span className="text-ink-3 tabular">{item.quantity}×</span> {item.menuItem?.name}
-                                  </span>
-                                  <span className="text-ink-3 tabular">{formatCurrency(item.unitPrice * item.quantity)}</span>
-                                </li>
-                              ))}
-                            </ul>
-                            {order.note && (
-                              <p className="mt-3 text-[13px] text-warn bg-warn-soft rounded-md px-2.5 py-2">{order.note}</p>
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between gap-2 px-4 py-3 border-t border-line">
-                            <span className="text-sm text-ink tabular">{formatCurrency(order.totalAmount)}</span>
-                            <div className="flex flex-wrap items-center justify-end gap-1">
-                              {order.status !== 'PLACED' && (
-                                <Button size="icon" variant="ghost" onClick={() => printKitchenReceipt(order)} aria-label={`Reprint ${order.orderToken}`}>
-                                  <Printer className="w-4 h-4" />
-                                </Button>
-                              )}
-                              <Button size="sm" variant="ghost" onClick={() => openCancellation(order)}>
-                                {order.status === 'PLACED' ? 'Reject' : 'Cancel'}
-                              </Button>
-                              {next && (
-                                <Button
-                                  size="sm"
-                                  variant={order.status === 'READY' ? 'secondary' : 'primary'}
-                                  isLoading={busyId === order.id}
-                                  onClick={() => advanceOrder(order, next.status)}
-                                >
-                                  {next.label}
-                                </Button>
-                              )}
-                            </div>
-                          </div>
-                        </article>
-                      );
-                    })
-                  )}
-                </div>
-              </section>
-            );
-          })}
         </div>
       )}
 
@@ -784,30 +887,40 @@ export const CafeteriaPage: React.FC = () => {
 
       {section === 'menu' && (
         <Card>
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 border-b border-line">
-            <Segmented
-              value={categoryFilter}
-              onChange={setCategoryFilter}
-              items={[
-                { value: 'ALL' as const, label: 'All' },
-                ...categories.map(c => ({ value: c, label: humanize(c) })),
-              ]}
-              className="overflow-x-auto max-w-full"
-            />
-            <div className="flex items-center gap-2">
-              {unavailableCount > 0 && <p className="text-[13px] text-ink-3 whitespace-nowrap">{unavailableCount} sold out</p>}
-              <label className="flex items-center gap-2 text-[13px] text-ink-3 whitespace-nowrap">
-                <Switch label="Show removed dishes" checked={showRemoved} onChange={setShowRemoved} />
-                Removed
-              </label>
-              <Input aria-label="Search menu" placeholder="Search dishes" value={menuSearch} onChange={e => setMenuSearch(e.target.value)} />
-              <Select aria-label="Sort menu" value={menuSort} onChange={e => setMenuSort(e.target.value as typeof menuSort)}>
-                <option value="name">Name</option>
-                <option value="price">Price</option>
-                <option value="rating">Rating</option>
-                <option value="stock">Lowest stock</option>
+          <div className="flex flex-wrap items-center gap-2 p-3 border-b border-line">
+            <div className="flex-1 min-w-[200px]">
+              <Input aria-label="Search menu" leading={<Search className="w-4 h-4" aria-hidden />} placeholder="Search dishes" value={menuSearch} onChange={e => setMenuSearch(e.target.value)} />
+            </div>
+            <div className="w-48">
+              <Select aria-label="Category" value={categoryFilter} onChange={e => setCategoryFilter(e.target.value as typeof categoryFilter)}>
+                <option value="ALL">All categories</option>
+                {categories.map(c => (
+                  <option key={c} value={c}>
+                    {humanize(c)}
+                  </option>
+                ))}
               </Select>
             </div>
+            <div className="w-44">
+              <Select aria-label="Show" value={menuView} onChange={e => setMenuView(e.target.value as typeof menuView)}>
+                <option value="all">All dishes</option>
+                <option value="soldout">{unavailableCount ? `Sold out (${unavailableCount})` : 'Sold out'}</option>
+                <option value="removed">Removed</option>
+              </Select>
+            </div>
+            {(menuSearch || categoryFilter !== 'ALL' || menuView !== 'all') && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setMenuSearch('');
+                  setCategoryFilter('ALL');
+                  setMenuView('all');
+                }}
+              >
+                Clear
+              </Button>
+            )}
           </div>
           {loading ? (
             <div className="pt-5">
@@ -816,32 +929,38 @@ export const CafeteriaPage: React.FC = () => {
           ) : visibleMenu.length === 0 ? (
             <EmptyState
               icon={Soup}
-              title={menu.length === 0 ? 'The menu is empty' : 'Nothing in this category'}
-              description="Add dishes so students and faculty can order ahead."
+              title={
+                listedCount === 0 && menuView === 'all'
+                  ? 'The menu is empty'
+                  : menuView === 'soldout'
+                    ? 'Nothing is sold out'
+                    : menuView === 'removed'
+                      ? 'No removed dishes'
+                      : 'No dishes match'
+              }
+              description={menuView === 'all' ? 'Try another category or search, or add a dish.' : 'Dishes will show here when there are some.'}
               action={
-                <Button size="sm" onClick={() => setForm({ ...emptyForm, category: categoryFilter === 'ALL' ? 'LUNCH' : categoryFilter })}>
-                  <Plus className="w-4 h-4" /> Add item
-                </Button>
+                menuView === 'all' ? (
+                  <Button size="sm" onClick={() => setForm({ ...emptyForm, category: categoryFilter === 'ALL' ? 'LUNCH' : categoryFilter })}>
+                    <Plus className="w-4 h-4" /> Add item
+                  </Button>
+                ) : undefined
               }
             />
           ) : (
             <Table>
               <THead className="border-t-0">
                 <tr>
-                  <TH>Item</TH>
-                  <TH>Category</TH>
-                  <TH className="text-right">Price</TH>
-                  <TH>Rating</TH>
-                  <TH>Stock</TH>
-                  <TH>Available</TH>
-                  <TH className="text-right">
-                    <span className="sr-only">Actions</span>
-                  </TH>
+                  {sortHeading('name', 'Dish')}
+                  {sortHeading('price', 'Price', 'text-right')}
+                  {sortHeading('stock', 'Portions left')}
+                  {sortHeading('status', 'Status')}
+                  <TH className="text-right">Actions</TH>
                 </tr>
               </THead>
               <TBody>
                 {visibleMenu.map(item => (
-                  <TR key={item.id} className={cn((!item.isAvailable || item.isArchived) && 'text-ink-4')}>
+                  <TR key={item.id}>
                     <TD>
                       <div className="flex items-center gap-2.5">
                         {item.imageUrl ? (
@@ -851,37 +970,29 @@ export const CafeteriaPage: React.FC = () => {
                         )}
                         <VegMark isVeg={item.isVeg} />
                         <div className="min-w-0">
-                          <p className={cn('font-medium', item.isAvailable ? 'text-ink' : 'text-ink-3')}>{item.name}</p>
-                          {item.description && <p className="text-xs text-ink-3 truncate max-w-[360px]">{item.description}</p>}
-                          {item.calories != null && <p className="text-xs text-ink-3 tabular">{item.calories} kcal</p>}
+                          <p className="font-medium text-ink">{item.name}</p>
+                          <p className="text-xs text-ink-3">
+                            {humanize(item.category)}
+                            {!!item.reviewCount && (
+                              <>
+                                {' · '}
+                                <button type="button" onClick={() => setReviewsFor(item)} className="underline underline-offset-2 hover:text-ink">
+                                  <Star className="inline w-3 h-3 -mt-0.5" aria-hidden /> {item.rating.toFixed(1)} ({item.reviewCount} reviews)
+                                </button>
+                              </>
+                            )}
+                          </p>
                         </div>
                       </div>
                     </TD>
-                    <TD>{humanize(item.category)}</TD>
                     <TD className="text-right tabular text-ink">{formatCurrency(item.price)}</TD>
-                    <TD className="whitespace-nowrap tabular">
-                      <span className="inline-flex items-center gap-1">
-                        <Star className="w-3.5 h-3.5 text-ink-3" aria-hidden />
-                        {item.rating.toFixed(1)}
-                        {!!item.reviewCount && <span className="text-ink-3">({item.reviewCount})</span>}
-                      </span>
-                    </TD>
                     <TD className={cn('tabular', item.stock != null && item.stock <= 5 && 'text-critical')}>
-                      {item.stock != null ? item.stock : '—'}
+                      {item.stock != null ? item.stock : 'No limit'}
                     </TD>
                     <TD>
-                      {item.isArchived ? (
-                        <span className="text-xs text-ink-3">Removed</span>
-                      ) : (
-                        <div className="flex items-center gap-2.5">
-                          <Switch
-                            label={`${item.name} available`}
-                            checked={item.isAvailable}
-                            onChange={value => toggleAvailability(item, value)}
-                          />
-                          <span className="text-xs text-ink-3">{item.isAvailable ? 'On menu' : 'Sold out'}</span>
-                        </div>
-                      )}
+                      <Badge tone={item.isArchived ? 'neutral' : item.isAvailable ? 'ok' : 'critical'}>
+                        {item.isArchived ? 'Removed' : item.isAvailable ? 'Available' : 'Sold out'}
+                      </Badge>
                     </TD>
                     <TD className="text-right whitespace-nowrap">
                       {item.isArchived ? (
@@ -889,9 +1000,14 @@ export const CafeteriaPage: React.FC = () => {
                           Restore
                         </Button>
                       ) : (
-                        <>
-                          <Button size="sm" variant="ghost" onClick={() => setReviewsFor(item)} disabled={!item.reviewCount}>
-                            Reviews
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant={item.isAvailable ? 'secondary' : 'primary'}
+                            className="w-36 justify-center"
+                            onClick={() => toggleAvailability(item, !item.isAvailable)}
+                          >
+                            {item.isAvailable ? 'Mark sold out' : 'Mark available'}
                           </Button>
                           <Button size="sm" variant="ghost" onClick={() => setForm(formFromItem(item))}>
                             Edit
@@ -899,7 +1015,7 @@ export const CafeteriaPage: React.FC = () => {
                           <Button size="sm" variant="ghost" onClick={() => setRemoveTarget(item)}>
                             Remove
                           </Button>
-                        </>
+                        </div>
                       )}
                     </TD>
                   </TR>

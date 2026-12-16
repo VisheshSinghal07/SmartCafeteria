@@ -17,8 +17,8 @@ interface NavItem {
 const sections: { title?: string; items: NavItem[] }[] = [
   {
     items: [
-      { label: 'Notifications', path: '/notifications', icon: Bell, roles: ['ADMIN', 'FACULTY', 'CAFETERIA_STAFF'] },
-      { label: 'History', path: '/history', icon: Activity, roles: ['ADMIN', 'FACULTY', 'CAFETERIA_STAFF'] },
+      { label: 'Notifications', path: '/notifications', icon: Bell, roles: ['ADMIN', 'CAFETERIA_STAFF'] },
+      { label: 'History', path: '/history', icon: Activity, roles: ['ADMIN', 'CAFETERIA_STAFF'] },
     ],
   },
   {
@@ -39,7 +39,7 @@ const sections: { title?: string; items: NavItem[] }[] = [
         label: 'Settings',
         path: '/settings',
         icon: Settings,
-        roles: ['ADMIN', 'CAFETERIA_STAFF', 'FACULTY'],
+        roles: ['ADMIN', 'CAFETERIA_STAFF'],
       },
     ],
   },
