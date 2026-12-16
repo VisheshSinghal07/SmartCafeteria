@@ -92,6 +92,7 @@ export class CafeteriaController {
         userId,
         status: query.status,
         activeOnly: query.active,
+        history: query.history,
         search: query.search,
         from: query.from,
         to: query.to,
@@ -186,12 +187,21 @@ export class CafeteriaController {
     }
   }
 
+  async createCounterOrder(req: Request, res: Response, next: NextFunction) {
+    try {
+      const order = await cafeteriaService.createCounterOrder(req.user!.userId, req.body);
+      return sendSuccess(res, order, 'Counter order billed', 201);
+    } catch (error) {
+      return next(error);
+    }
+  }
+
   async updateOrderStatus(req: Request, res: Response, next: NextFunction) {
     try {
       const order = await cafeteriaService.updateOrderStatus(req.params.id, req.body.status, {
         userId: req.user!.userId,
         role: req.user!.role,
-      });
+      }, false, req.body.expectedStatus);
       return sendSuccess(res, order, 'Order status updated');
     } catch (error) {
       return next(error);

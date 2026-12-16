@@ -13,8 +13,6 @@ const demoAccounts = [
   { label: 'Faculty', email: 'faculty@smartcampus.edu' },
 ];
 
-const DEMO_PASSWORD = 'Password@123';
-
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
   const { login, isLoading } = useAuthStore();
@@ -76,7 +74,7 @@ export const LoginPage: React.FC = () => {
       </form>
 
       <div className="mt-10">
-        <p className="text-xs text-ink-3 mb-2">Demo accounts — select one to fill in the form</p>
+        <p className="text-xs text-ink-3 mb-2">Select a demo account, then enter its demo password.</p>
         <ul className="border border-line rounded-xl divide-y divide-line overflow-hidden">
           {demoAccounts.map(account => {
             const active = email === account.email;
@@ -86,7 +84,7 @@ export const LoginPage: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setEmail(account.email);
-                    setPassword(DEMO_PASSWORD);
+                    setPassword('');
                     setError(null);
                   }}
                   className={cn(

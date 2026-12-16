@@ -7,7 +7,7 @@ const { PLACED, ACCEPTED, PREPARING, READY, COLLECTED, CANCELLED } = OrderStatus
 describe('canTransition', () => {
   it('moves forward, including skipping steps', () => {
     expect(canTransition(PLACED, ACCEPTED)).toBe(true);
-    expect(canTransition(PLACED, PREPARING)).toBe(true);
+    expect(canTransition(PLACED, PREPARING)).toBe(false);
     expect(canTransition(READY, COLLECTED)).toBe(true);
   });
 

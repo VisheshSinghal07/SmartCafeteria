@@ -225,10 +225,25 @@ model MenuReview {
   @@map("menu_reviews")
 }
 
+enum OrderSource {
+  ONLINE
+  COUNTER
+}
+
+enum CounterPaymentMethod {
+  CASH
+  UPI
+  CARD
+}
+
 model Order {
   id          String      @id @default(uuid())
   orderNumber Int         @unique @default(autoincrement()) @map("order_number")
-  userId      String      @map("user_id")
+  userId      String?     @map("user_id")
+  source      OrderSource @default(ONLINE)
+  paymentMethod CounterPaymentMethod? @map("payment_method")
+  cashReceivedPaise Int?  @map("cash_received_paise")
+  callNumber  Int?        @map("call_number")
   orderType   OrderType   @default(PICKUP) @map("order_type")
   tableNumber String?     @map("table_number")
   orderToken  String      @unique @map("order_token")
@@ -241,7 +256,7 @@ model Order {
   createdAt   DateTime    @default(now()) @map("created_at")
   updatedAt   DateTime    @updatedAt @map("updated_at")
 
-  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user        User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
   orderItems  OrderItem[]
 
   @@index([userId])

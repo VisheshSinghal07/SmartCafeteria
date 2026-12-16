@@ -12,12 +12,13 @@ export const ORDER_FLOW: OrderStatus[] = [
 export const isFinalStatus = (status: OrderStatus) => status === OrderStatus.COLLECTED || status === OrderStatus.CANCELLED;
 
 /**
- * Orders only move forward through the pipeline (steps may be skipped, e.g. PLACED → PREPARING
- * for a quick item), never backwards. Cancelling is possible until the order is collected.
+ * A placed order requires approval. Later steps can be skipped, subject to the
+ * collection token check. Cancelling is possible until the order is collected.
  */
 export const canTransition = (from: OrderStatus, to: OrderStatus): boolean => {
   if (isFinalStatus(from) || from === to) return false;
   if (to === OrderStatus.CANCELLED) return true;
+  if (from === OrderStatus.PLACED) return to === OrderStatus.ACCEPTED;
   return ORDER_FLOW.indexOf(to) > ORDER_FLOW.indexOf(from);
 };
 

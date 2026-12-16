@@ -96,14 +96,14 @@ export const LoginScreen: React.FC = () => {
 
         <View style={styles.demo}>
           <AppText variant="caption" tone="ink3">
-            Try a demo account:
+            Select a demo account, then enter its demo password.
           </AppText>
           {DEMO_ACCOUNTS.map(account => (
             <Pressable
               key={account.email}
               onPress={() => {
                 setEmail(account.email);
-                setPassword('Password@123');
+                setPassword('');
               }}
               accessibilityRole="button"
               style={({ pressed }) => [styles.demoChip, pressed && { backgroundColor: colors.sunken }]}

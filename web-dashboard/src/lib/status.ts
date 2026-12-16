@@ -28,7 +28,7 @@ export const orderTone = (status: OrderStatus): Tone => {
 };
 
 export const orderNextAction: Partial<Record<OrderStatus, { status: OrderStatus; label: string }>> = {
-  PLACED: { status: 'PREPARING', label: 'Start preparing' },
+  PLACED: { status: 'ACCEPTED', label: 'Approve & print' },
   ACCEPTED: { status: 'PREPARING', label: 'Start preparing' },
   PREPARING: { status: 'READY', label: 'Mark ready' },
   READY: { status: 'COLLECTED', label: 'Mark collected' },

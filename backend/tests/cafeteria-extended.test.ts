@@ -68,11 +68,69 @@ describe('order status flow', () => {
     const placed = await order(student.accessToken, plain.id);
     const id = placed.body.data.id;
 
+    expect((await setStatus(staffToken, id, 'PREPARING')).status).toBe(409);
+    expect((await setStatus(staffToken, id, 'ACCEPTED')).status).toBe(200);
+    const staleRejection = await request(app).patch(`/api/v1/cafeteria/orders/${id}/status`)
+      .set('Authorization', authed(staffToken))
+      .send({ status: 'CANCELLED', expectedStatus: 'PLACED' });
+    expect(staleRejection.status).toBe(409);
     expect((await setStatus(staffToken, id, 'PREPARING')).status).toBe(200);
     const back = await setStatus(staffToken, id, 'ACCEPTED');
     expect(back.status).toBe(409);
     expect((await setStatus(staffToken, id, 'READY')).status).toBe(200);
     expect((await collect(id)).status).toBe(200);
+  });
+});
+
+describe('counter billing', () => {
+  it('shares the live queue, bills server prices once, and restricts billing to staff', async () => {
+    const student = await createStudent();
+    const requestId = randomUUID();
+    const otherRequestId = randomUUID();
+    const bill = (token: string, id = requestId, payment: { paymentMethod: string; cashReceivedPaise?: number } = { paymentMethod: 'UPI' }) => request(app)
+      .post('/api/v1/cafeteria/orders/counter')
+      .set('Authorization', authed(token))
+      .send({
+        requestId: id, ...payment, orderType: 'PICKUP', callNumber: 33,
+        items: [{ menuItemId: tracked.id, quantity: 1, unitPrice: 1 }], totalAmount: 1,
+      });
+
+    try {
+      expect((await bill(student.accessToken)).status).toBe(403);
+      const results = await Promise.all([bill(staffToken), bill(staffToken)]);
+      for (const result of results) {
+        expect(result.status).toBe(201);
+        expect(result.body.data).toMatchObject({
+          id: requestId, userId: null, source: 'COUNTER', paymentMethod: 'UPI',
+          status: 'PREPARING', orderType: 'DINE_IN', callNumber: 33, totalAmount: 20,
+        });
+      }
+      expect(await prisma.menuItem.findUnique({ where: { id: tracked.id } })).toMatchObject({ stock: 1 });
+      const duplicateCall = await bill(staffToken, otherRequestId);
+      expect(duplicateCall.status).toBe(409);
+      expect(duplicateCall.body.message).toMatch(/Call number 33 is already in use/);
+      expect(await prisma.menuItem.findUnique({ where: { id: tracked.id } })).toMatchObject({ stock: 1 });
+
+      const queue = await request(app).get('/api/v1/cafeteria/orders?all=true&active=true')
+        .set('Authorization', authed(staffToken));
+      expect(queue.body.data).toEqual(expect.arrayContaining([expect.objectContaining({ id: requestId })]));
+      const history = await request(app).get('/api/v1/cafeteria/orders?all=true&history=true')
+        .set('Authorization', authed(staffToken));
+      expect(history.body.data).toEqual(expect.arrayContaining([expect.objectContaining({ id: requestId, status: 'PREPARING' })]));
+      expect((await setStatus(staffToken, requestId, 'READY')).status).toBe(200);
+      const collected = await request(app).post(`/api/v1/cafeteria/orders/${requestId}/collect`)
+        .set('Authorization', authed(staffToken)).send({ orderToken: '33' });
+      expect(collected.status).toBe(200);
+      expect((await bill(staffToken, otherRequestId, { paymentMethod: 'CASH' })).status).toBe(400);
+      expect((await bill(staffToken, otherRequestId, { paymentMethod: 'CASH', cashReceivedPaise: 1999 })).status).toBe(400);
+      expect(await prisma.menuItem.findUnique({ where: { id: tracked.id } })).toMatchObject({ stock: 1 });
+      const cashBill = await bill(staffToken, otherRequestId, { paymentMethod: 'CASH', cashReceivedPaise: 5000 });
+      expect(cashBill.status).toBe(201);
+      expect(cashBill.body.data).toMatchObject({ totalAmount: 20, cashReceivedPaise: 5000, orderType: 'DINE_IN' });
+    } finally {
+      await prisma.order.deleteMany({ where: { id: { in: [requestId, otherRequestId] } } });
+      await prisma.menuItem.update({ where: { id: tracked.id }, data: { stock: 2, isAvailable: true } });
+    }
   });
 });
 
@@ -135,6 +193,7 @@ describe('reviews', () => {
     expect(tooEarly.status).toBe(403);
 
     const placed = await order(student.accessToken, plain.id);
+    await setStatus(staffToken, placed.body.data.id, 'ACCEPTED');
     await setStatus(staffToken, placed.body.data.id, 'READY');
     await collect(placed.body.data.id);
 
@@ -178,6 +237,7 @@ describe('review moderation', () => {
   it('lets staff remove a customer review, and nobody else', async () => {
     const [student, other] = await Promise.all([createStudent(), createStudent()]);
     const placed = await order(student.accessToken, plain.id);
+    await setStatus(staffToken, placed.body.data.id, 'ACCEPTED');
     await setStatus(staffToken, placed.body.data.id, 'READY');
     await collect(placed.body.data.id);
     const review = await request(app)
@@ -255,25 +315,28 @@ describe('consistency', () => {
     }
   });
 
-  it('lists only open orders for the board and only finished ones for history', async () => {
+  it('adds an online order to history as soon as staff accept it', async () => {
     const student = await createStudent();
     const open = await order(student.accessToken, plain.id);
     const done = await order(student.accessToken, plain.id);
     await setStatus(student.accessToken, done.body.data.id, 'CANCELLED');
 
-    const ids = async (active: string) =>
+    const ids = async (filters: Record<string, string>) =>
       (
         await request(app)
           .get('/api/v1/cafeteria/orders')
           .set('Authorization', authed(staffToken))
-          .query({ all: 'true', active, limit: 100 })
+          .query({ all: 'true', ...filters, limit: 100 })
       ).body.data.map((o: { id: string }) => o.id);
 
-    const board = await ids('true');
+    const board = await ids({ active: 'true' });
     expect(board).toContain(open.body.data.id);
     expect(board).not.toContain(done.body.data.id);
-    const history = await ids('false');
+    const history = await ids({ history: 'true' });
     expect(history).toContain(done.body.data.id);
     expect(history).not.toContain(open.body.data.id);
+    expect((await setStatus(staffToken, open.body.data.id, 'ACCEPTED')).status).toBe(200);
+    expect(await ids({ history: 'true', status: 'ACCEPTED' })).toContain(open.body.data.id);
+    expect(await ids({ active: 'false' })).not.toContain(open.body.data.id);
   });
 });
