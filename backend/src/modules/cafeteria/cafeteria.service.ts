@@ -982,9 +982,11 @@ export class CafeteriaService {
     const prepMinutes: number[] = [];
     let todayRevenue = 0;
     let todayOrders = 0;
+    let todayDemoRevenue = 0;
 
     for (const order of orders) {
-      const counted = order.status !== OrderStatus.CANCELLED;
+      // Money and dishes count only once paid: not while waiting at the counter, nor after cancelling.
+      const counted = order.status !== OrderStatus.CANCELLED && order.status !== OrderStatus.PLACED;
       const bucket = trend.get(dayKey(order.createdAt));
       if (counted && bucket) {
         bucket.orders += 1;
@@ -998,11 +1000,15 @@ export class CafeteriaService {
         }
       }
       if (order.createdAt >= startOfToday) {
-        todayOrders += 1;
+        if (order.status !== OrderStatus.CANCELLED) todayOrders += 1;
+        if (counted && order.demoPayment) todayDemoRevenue += order.totalAmount;
         byStatus[order.status] = (byStatus[order.status] ?? 0) + 1;
         if (counted) todayRevenue += order.totalAmount;
         if (order.status === OrderStatus.COLLECTED) {
-          prepMinutes.push((order.updatedAt.getTime() - order.createdAt.getTime()) / 60_000);
+          // When the last dish was handed over; the order's own timestamp moves with later edits.
+          const handed = order.orderItems.map(i => i.handedOverAt?.getTime() ?? 0);
+          const collectedAt = Math.max(0, ...handed) || order.updatedAt.getTime();
+          prepMinutes.push((collectedAt - order.createdAt.getTime()) / 60_000);
         }
       }
     }
@@ -1011,6 +1017,7 @@ export class CafeteriaService {
       today: {
         orders: todayOrders,
         revenue: Math.round(todayRevenue * 100) / 100,
+        demoRevenue: Math.round(todayDemoRevenue * 100) / 100,
         avgFulfilmentMinutes: prepMinutes.length ? Math.round(prepMinutes.reduce((a, b) => a + b, 0) / prepMinutes.length) : null,
         byStatus,
       },

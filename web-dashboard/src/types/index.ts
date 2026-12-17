@@ -136,6 +136,8 @@ export interface CafeteriaStats {
   today: {
     orders: number;
     revenue: number;
+    /** Part of the revenue that came through the demo payment screen. */
+    demoRevenue: number;
     avgFulfilmentMinutes: number | null;
     byStatus: Partial<Record<OrderStatus, number>>;
   };

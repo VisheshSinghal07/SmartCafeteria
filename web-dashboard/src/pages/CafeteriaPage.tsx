@@ -40,6 +40,14 @@ const inColumn = (order: Order, column: (typeof columns)[number]) => {
   return lines.some(i => i.readyAt) && lines.some(i => !i.readyAt && !i.handedOverAt);
 };
 
+type HistoryRange = 'ALL' | 'TODAY' | 'WEEK' | 'CUSTOM';
+
+/** A date as the date inputs want it, on this computer's clock. */
+const dayValue = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+const duration = (minutes: number) => (minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`);
+
 type MenuSortKey = 'name' | 'price' | 'stock' | 'status';
 
 interface MenuForm {
@@ -180,6 +188,7 @@ export const CafeteriaPage: React.FC = () => {
   const [historySearch, setHistorySearch] = useState('');
   const [historyFrom, setHistoryFrom] = useState('');
   const [historyTo, setHistoryTo] = useState('');
+  const [historyRange, setHistoryRange] = useState<HistoryRange>('ALL');
   const [historyPage, setHistoryPage] = useState(1);
   const [history, setHistory] = useState<{ orders: Order[]; total: number; totalPages: number } | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -301,6 +310,21 @@ export const CafeteriaPage: React.FC = () => {
       window.removeEventListener(REALTIME_EVENTS.cafeteriaMenuChanged, onMenu);
     };
   }, [loadOrders, loadMenu, loadStats, loadSettings]);
+
+  // The day's figures move with every order, so refresh them whenever the tab is open and orders change.
+  useEffect(() => {
+    if (section === 'history') void loadStats();
+  }, [section, historyVersion, loadStats]);
+
+  const chooseRange = (range: HistoryRange) => {
+    setHistoryRange(range);
+    setHistoryPage(1);
+    if (range === 'CUSTOM') return;
+    const from = new Date();
+    if (range === 'WEEK') from.setDate(from.getDate() - 6);
+    setHistoryFrom(range === 'ALL' ? '' : dayValue(from));
+    setHistoryTo(range === 'ALL' ? '' : dayValue(new Date()));
+  };
 
   // Debounce typing in the history search so each keystroke doesn't hit the API.
   useEffect(() => {
@@ -875,22 +899,33 @@ export const CafeteriaPage: React.FC = () => {
       )}
 
       {section === 'history' && stats && (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 mb-4">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 mb-4">
           {[
-            { label: 'Orders today', value: String(stats.today.orders) },
-            { label: 'Revenue today', value: formatCurrency(stats.today.revenue) },
             {
-              label: 'Avg. time to collect',
-              value: stats.today.avgFulfilmentMinutes != null ? `${stats.today.avgFulfilmentMinutes} min` : '—',
+              label: 'Orders today',
+              value: String(stats.today.orders),
+              hint: stats.today.byStatus.CANCELLED ? `${stats.today.byStatus.CANCELLED} cancelled` : 'None cancelled',
             },
             {
-              label: 'Top seller (7 days)',
-              value: stats.topItems[0] ? `${stats.topItems[0].name} · ${stats.topItems[0].quantity}` : '—',
+              label: 'Revenue today',
+              value: formatCurrency(stats.today.revenue),
+              hint: stats.today.demoRevenue ? `${formatCurrency(stats.today.demoRevenue)} of it demo money` : 'Paid orders only',
+            },
+            {
+              label: 'Time to collect',
+              value: stats.today.avgFulfilmentMinutes != null ? duration(stats.today.avgFulfilmentMinutes) : '—',
+              hint: 'Average today',
+            },
+            {
+              label: 'Top seller',
+              value: stats.topItems[0]?.name ?? '—',
+              hint: stats.topItems[0] ? `${stats.topItems[0].quantity} sold in 7 days` : 'No sales in 7 days',
             },
           ].map(tile => (
             <Card key={tile.label} className="p-4">
               <p className="text-[13px] text-ink-3">{tile.label}</p>
-              <p className="mt-1 font-serif text-[24px] leading-tight text-ink tabular truncate">{tile.value}</p>
+              <p className="mt-1 font-serif text-[24px] leading-tight text-ink tabular truncate" title={tile.value}>{tile.value}</p>
+              <p className="mt-1 text-xs text-ink-4 truncate">{tile.hint}</p>
             </Card>
           ))}
         </div>
@@ -898,13 +933,12 @@ export const CafeteriaPage: React.FC = () => {
 
       {section === 'history' && (
         <Card>
-          <div className="grid gap-3 p-4 border-b border-line sm:grid-cols-2 lg:grid-cols-4">
-            <div className="relative">
-              <Search className="w-4 h-4 text-ink-3 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden />
+          <div className="flex flex-wrap items-center gap-2 p-3 border-b border-line">
+            <div className="flex-1 min-w-[200px]">
               <Input
                 aria-label="Search orders"
-                className="pl-9"
-                placeholder="Order # or customer"
+                leading={<Search className="w-4 h-4" aria-hidden />}
+                placeholder="Order number or customer"
                 value={historySearch}
                 onChange={e => {
                   setHistorySearch(e.target.value);
@@ -912,40 +946,59 @@ export const CafeteriaPage: React.FC = () => {
                 }}
               />
             </div>
-            <Select
-              aria-label="Status"
-              value={historyStatus}
-              onChange={e => {
-                setHistoryStatus(e.target.value as typeof historyStatus);
-                setHistoryPage(1);
-              }}
-            >
-              <option value="ALL">All history statuses</option>
-              <option value="PREPARING">Preparing</option>
-              <option value="READY">Ready</option>
-              <option value="COLLECTED">Collected</option>
-              <option value="CANCELLED">Cancelled</option>
-            </Select>
-            <Input
-              type="date"
-              aria-label="From date"
-              value={historyFrom}
-              max={historyTo || undefined}
-              onChange={e => {
-                setHistoryFrom(e.target.value);
-                setHistoryPage(1);
-              }}
+            <Segmented
+              value={historyRange}
+              onChange={chooseRange}
+              items={[
+                { value: 'ALL', label: 'All' },
+                { value: 'TODAY', label: 'Today' },
+                { value: 'WEEK', label: '7 days' },
+                { value: 'CUSTOM', label: 'Dates' },
+              ]}
             />
-            <Input
-              type="date"
-              aria-label="To date"
-              value={historyTo}
-              min={historyFrom || undefined}
-              onChange={e => {
-                setHistoryTo(e.target.value);
-                setHistoryPage(1);
-              }}
-            />
+            <div className="w-44">
+              <Select
+                aria-label="Status"
+                value={historyStatus}
+                onChange={e => {
+                  setHistoryStatus(e.target.value as typeof historyStatus);
+                  setHistoryPage(1);
+                }}
+              >
+                <option value="ALL">All statuses</option>
+                <option value="PREPARING">Preparing</option>
+                <option value="READY">Ready</option>
+                <option value="COLLECTED">Collected</option>
+                <option value="CANCELLED">Cancelled</option>
+              </Select>
+            </div>
+            {historyRange === 'CUSTOM' && (
+              <div className="flex w-full items-center gap-2 text-[13px] text-ink-3">
+                <Input
+                  type="date"
+                  aria-label="From date"
+                  className="w-44"
+                  value={historyFrom}
+                  max={historyTo || undefined}
+                  onChange={e => {
+                    setHistoryFrom(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                />
+                to
+                <Input
+                  type="date"
+                  aria-label="To date"
+                  className="w-44"
+                  value={historyTo}
+                  min={historyFrom || undefined}
+                  onChange={e => {
+                    setHistoryTo(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                />
+              </div>
+            )}
           </div>
           {history === null || (historyLoading && history.orders.length === 0) ? (
             <div className="pt-5">
@@ -964,27 +1017,39 @@ export const CafeteriaPage: React.FC = () => {
                     <TH>Placed</TH>
                     <TH>Status</TH>
                     <TH className="text-right">Total</TH>
+                    <TH aria-label="Reprint" />
                   </tr>
                 </THead>
                 <TBody>
                   {history.orders.map(order => (
                     <TR key={order.id}>
-                      <TD className="text-ink">
+                      <TD className="whitespace-nowrap text-ink">
                         <span className="font-mono">{order.orderToken}</span>
-                        <div className="text-xs text-ink-3">{order.source === 'COUNTER' ? 'Counter' : 'Online'}</div>
+                        <div className="text-xs text-ink-3">{order.source === 'COUNTER' ? 'Counter' : 'App'}</div>
                       </TD>
                       <TD className="text-ink">{order.user?.name ?? 'Walk-in'}</TD>
-                      <TD className="max-w-[280px] truncate">
-                        {order.orderItems?.map(i => `${i.quantity}× ${i.menuItem?.name}`).join(', ')}
+                      <TD className="max-w-[260px]">
+                        <p className="line-clamp-2">{order.orderItems?.map(i => `${i.quantity}× ${i.menuItem?.name}`).join(', ')}</p>
                       </TD>
                       <TD className="whitespace-nowrap">
-                        {formatDate(order.createdAt)}, {formatTime(order.createdAt)}
+                        {formatTime(order.createdAt)}
+                        <div className="text-xs text-ink-3">{formatDate(order.createdAt)}</div>
                       </TD>
                       <TD>
                         <Badge tone={orderTone(order.status)}>{orderLabel[order.status]}</Badge>
                       </TD>
-                      <TD className="text-right text-ink tabular">
-                        {formatCurrency(order.totalAmount)}
+                      <TD className="text-right tabular whitespace-nowrap">
+                        <span className={cn(order.status === 'CANCELLED' ? 'line-through text-ink-4' : 'text-ink')}>
+                          {formatCurrency(order.totalAmount)}
+                        </span>
+                        {order.paymentMethod && (
+                          <div className="text-xs text-ink-3">
+                            {order.paymentMethod === 'UPI' ? 'UPI' : humanize(order.paymentMethod)}
+                            {order.demoPayment && ' (demo)'}
+                          </div>
+                        )}
+                      </TD>
+                      <TD className="w-12">
                         {order.status === 'COLLECTED' && order.source === 'COUNTER' && (
                           <Button size="icon" variant="ghost" onClick={() => printKitchenReceipt(order)} aria-label={`Reprint ${order.orderToken}`}>
                             <Printer className="w-4 h-4" />
