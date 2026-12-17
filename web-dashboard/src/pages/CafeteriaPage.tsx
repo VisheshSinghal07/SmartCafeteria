@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, ChefHat, ChevronsUpDown, Plus, Printer, Search, Soup, Star } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChefHat, ChevronsUpDown, Plus, Printer, Search, Soup, Star, X } from 'lucide-react';
 import { cafeteriaService, MenuItemInput, OrderSearch } from '../services/cafeteria.service';
 import { REALTIME_EVENTS } from '../services/socket';
 import { CafeteriaStats, CampusSettings, CounterPaymentMethod, MenuCategory, MenuItem, MenuReview, Order, OrderStatus } from '../types';
@@ -31,6 +31,14 @@ const columns: { title: string; statuses: OrderStatus[]; empty: string }[] = [
   { title: 'Preparing', statuses: ['ACCEPTED', 'PREPARING'], empty: 'Nothing on the stove.' },
   { title: 'Ready', statuses: ['READY'], empty: 'Nothing waiting at the counter.' },
 ];
+
+/** A partly ready order sits in both columns: its ready dishes under Ready, the rest still under Preparing. */
+const inColumn = (order: Order, column: (typeof columns)[number]) => {
+  if (column.title !== 'Preparing' || order.status !== 'READY') return column.statuses.includes(order.status);
+  const lines = order.orderItems ?? [];
+  // No ticks at all means an older order that is wholly ready.
+  return lines.some(i => i.readyAt) && lines.some(i => !i.readyAt && !i.handedOverAt);
+};
 
 type MenuSortKey = 'name' | 'price' | 'stock' | 'status';
 
@@ -142,6 +150,8 @@ export const CafeteriaPage: React.FC = () => {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Order | null>(null);
   const [cancelReason, setCancelReason] = useState('');
+  // Set when only one dish of the order is being cancelled.
+  const [cancelDish, setCancelDish] = useState<{ id: string; name: string; amount: number } | null>(null);
   // The one order on the board whose customer and price details are showing.
   const [openOrderId, setOpenOrderId] = useState<string | null>(null);
   const [orderSearch, setOrderSearch] = useState('');
@@ -383,7 +393,6 @@ export const CafeteriaPage: React.FC = () => {
       });
       setOrders(prev => prev.map(o => (o.id === order.id ? updated : o)));
       setRecentOrders(prev => prev?.map(o => o.id === order.id ? updated : o) ?? null);
-      if (order.status === 'PLACED' && status === 'PREPARING') printKitchenReceipt(updated);
       if (status === 'READY') toast.success(updated.callNumber != null ? `Ready to call number ${updated.callNumber}` : `${order.orderToken} marked ready for pickup`);
       if (status === 'CANCELLED') toast.success(`${order.orderToken} ${order.status === 'PLACED' ? 'rejected' : 'cancelled'}`);
     } catch (err) {
@@ -405,9 +414,26 @@ export const CafeteriaPage: React.FC = () => {
     printKitchenReceipt(order);
   };
 
-  const openCancellation = (order: Order) => {
+  const openCancellation = (order: Order, dish: typeof cancelDish = null) => {
     setCancelReason('');
+    // Cancelling the only dish is cancelling the order.
+    setCancelDish((order.orderItems?.length ?? 0) > 1 ? dish : null);
     setCancelTarget(order);
+  };
+
+  const confirmDishCancel = async () => {
+    if (!cancelTarget || !cancelDish) return;
+    setBusyId(cancelTarget.id);
+    try {
+      await cafeteriaService.cancelDish(cancelTarget.id, cancelDish.id, cancelReason.trim());
+      toast.success(`${cancelDish.name} cancelled from ${cancelTarget.orderToken}`);
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Couldn’t cancel that dish.'));
+    } finally {
+      setBusyId(null);
+      setCancelTarget(null);
+      await loadOrders();
+    }
   };
 
   const toggleDish = async (order: Order, itemId: string, ready: boolean) => {
@@ -417,6 +443,20 @@ export const CafeteriaPage: React.FC = () => {
       toast.error(getErrorMessage(err, 'Could not update that dish.'));
     }
     await loadOrders();
+  };
+
+  const markRestReady = async (order: Order) => {
+    setBusyId(order.id);
+    try {
+      for (const item of order.orderItems ?? []) {
+        if (!item.readyAt && !item.handedOverAt) await cafeteriaService.setItemReady(order.id, item.id, true);
+      }
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Could not update those dishes.'));
+    } finally {
+      setBusyId(null);
+      await loadOrders();
+    }
   };
 
   const collectOrder = async () => {
@@ -647,7 +687,7 @@ export const CafeteriaPage: React.FC = () => {
             onChange={setStage}
             items={[
               { value: 'ALL', label: 'All', count: orders.filter(o => columns.some(c => c.statuses.includes(o.status))).length },
-              ...columns.map(c => ({ value: c.title, label: c.title, count: orders.filter(o => c.statuses.includes(o.status)).length })),
+              ...columns.map(c => ({ value: c.title, label: c.title, count: orders.filter(o => inColumn(o, c)).length })),
             ]}
           />
         </div>
@@ -657,7 +697,7 @@ export const CafeteriaPage: React.FC = () => {
         <div className={stage === 'ALL' ? 'grid gap-3 sm:grid-cols-3 items-start' : 'grid gap-3'}>
           {columns.filter(c => stage === 'ALL' || c.title === stage).map(column => {
             const columnOrders = liveOrders
-              .filter(o => column.statuses.includes(o.status) && matchesSearch(o))
+              .filter(o => inColumn(o, column) && matchesSearch(o))
               .sort((a, b) => (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * (newestFirst ? -1 : 1));
             return (
               <section key={column.title} className="rounded-xl bg-sunken/60 border border-line p-2">
@@ -673,7 +713,10 @@ export const CafeteriaPage: React.FC = () => {
                   ) : (
                     columnOrders.map(order => {
                       const next = orderNextAction[order.status];
-                      const open = openOrderId === order.id;
+                      // The two cards of a split order open separately.
+                      const cardId = `${column.title}:${order.id}`;
+                      const open = openOrderId === cardId;
+                      const preparing = column.title === 'Preparing';
                       const lines = order.orderItems ?? [];
                       // A ready order with no ticks (from before dishes were tracked) is wholly ready.
                       const untracked = order.status === 'READY' && !lines.some(i => i.readyAt);
@@ -682,10 +725,14 @@ export const CafeteriaPage: React.FC = () => {
                       const given = lines.some(i => i.handedOverAt);
                       // Some dishes are waiting at the counter while others are still cooking.
                       const partly = readyCount > 0 && readyCount < lines.length;
+                      const shown = preparing ? lines.filter(i => !isReady(i) && !i.handedOverAt) : lines;
+                      // In the Ready column, dishes still cooking are listed but can't be acted on there.
+                      const waiting = (i: (typeof lines)[number]) => order.status === 'READY' && !preparing && !isReady(i) && !i.handedOverAt;
+                      const elsewhere = lines.length - shown.length;
                       return (
                         <article
                           key={order.id}
-                          onClick={() => setOpenOrderId(open ? null : order.id)}
+                          onClick={() => setOpenOrderId(open ? null : cardId)}
                           className={cn('bg-surface border rounded-lg cursor-pointer', open ? 'border-ink' : 'border-line')}
                         >
                           <div className="p-3">
@@ -701,16 +748,22 @@ export const CafeteriaPage: React.FC = () => {
                                 ? `Dine in${order.tableNumber ? ` · Table ${order.tableNumber}` : ''}`
                                 : `Pickup${order.pickupTime ? ` · ${formatTime(order.pickupTime)}` : ''}`}
                             </p>
-                            {partly && (
+                            {preparing && elsewhere > 0 && (
+                              <p className="mt-0.5 text-[13px] font-medium text-ok">
+                                {elsewhere} {elsewhere === 1 ? 'dish' : 'dishes'} already {given ? 'ready or given' : 'ready'}
+                              </p>
+                            )}
+                            {!preparing && partly && (
                               <p className="mt-0.5 text-[13px] font-medium text-ok">
                                 {readyCount} of {lines.length} ready
                               </p>
                             )}
                             <ul className="mt-2 space-y-0.5 text-sm text-ink">
-                              {lines.map(item => (
+                              {shown.map(item => (
                                 <li key={item.id} className="flex items-center justify-between gap-3">
                                   <span className="flex items-center gap-2 min-w-0">
-                                    {order.status !== 'PLACED' && (
+                                    {waiting(item) && <span className="w-6 h-6 shrink-0" />}
+                                    {order.status !== 'PLACED' && !waiting(item) && (
                                       <button
                                         type="button"
                                         disabled={!!item.handedOverAt}
@@ -729,15 +782,37 @@ export const CafeteriaPage: React.FC = () => {
                                         <Check className="w-4 h-4" />
                                       </button>
                                     )}
-                                    <span className={cn(item.handedOverAt && 'line-through text-ink-4')}>
+                                    <span className={cn(item.handedOverAt && 'line-through text-ink-4', waiting(item) && 'text-ink-4')}>
                                       <span className="font-semibold tabular">{item.quantity}×</span> {item.menuItem?.name}
                                     </span>
                                   </span>
                                   {item.handedOverAt && <span className="text-xs text-ink-4">Given</span>}
-                                  {open && <span className="text-ink-3 tabular">{formatCurrency(item.unitPrice * item.quantity)}</span>}
+                                  {waiting(item) && <span className="text-xs font-medium text-warn">Preparing</span>}
+                                  {open && (
+                                    <span className="ml-auto text-ink-3 tabular">{formatCurrency(item.unitPrice * item.quantity)}</span>
+                                  )}
+                                  {open && !item.handedOverAt && !waiting(item) && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Cancel ${item.menuItem?.name}`}
+                                      title="Cancel this dish"
+                                      onClick={e => {
+                                        e.stopPropagation();
+                                        openCancellation(order, { id: item.id, name: item.menuItem?.name ?? 'Dish', amount: item.unitPrice * item.quantity });
+                                      }}
+                                      className="w-7 h-7 shrink-0 rounded-md border border-line flex items-center justify-center text-ink-3 hover:border-critical hover:text-critical"
+                                    >
+                                      <X className="w-4 h-4" />
+                                    </button>
+                                  )}
                                 </li>
                               ))}
                             </ul>
+                            {!!order.removedItems?.length && (
+                              <p className="mt-2 text-[13px] text-critical">
+                                Cancelled: {order.removedItems.map(d => `${d.quantity}× ${d.name}`).join(', ')}
+                              </p>
+                            )}
                             {order.status === 'PLACED' && (
                               <p className="mt-2 text-sm font-semibold text-ink">Collect {formatCurrency(order.totalAmount)}</p>
                             )}
@@ -748,6 +823,7 @@ export const CafeteriaPage: React.FC = () => {
                                   ['Customer', order.user?.name ?? 'Walk-in'],
                                   ['Ordered', order.source === 'COUNTER' ? 'At the counter' : 'In the app'],
                                   ['Total', formatCurrency(order.totalAmount)],
+                                  ['Paid by', order.paymentMethod ? `${order.paymentMethod}${order.demoPayment ? ' (demo, no money)' : ''}` : 'Not yet'],
                                 ].map(([label, value]) => (
                                   <div key={label} className="flex justify-between gap-3">
                                     <dt className="text-ink-3">{label}</dt>
@@ -758,7 +834,7 @@ export const CafeteriaPage: React.FC = () => {
                             )}
                           </div>
                           <div className="flex items-center justify-end gap-1 px-3 py-2 border-t border-line" onClick={e => e.stopPropagation()}>
-                            {open && order.status !== 'PLACED' && (
+                            {open && order.source === 'COUNTER' && (
                               <Button size="icon" variant="ghost" className="mr-auto" onClick={() => printKitchenReceipt(order)} aria-label={`Reprint ${order.orderToken}`}>
                                 <Printer className="w-4 h-4" />
                               </Button>
@@ -771,7 +847,12 @@ export const CafeteriaPage: React.FC = () => {
                             {next && order.status === 'PLACED' && (
                               <PayButtons busy={busyId === order.id} onPaid={method => advanceOrder(order, next.status, method)} />
                             )}
-                            {next && order.status !== 'PLACED' && (
+                            {preparing && order.status === 'READY' && (
+                              <Button size="sm" isLoading={busyId === order.id} onClick={() => void markRestReady(order)}>
+                                Mark ready
+                              </Button>
+                            )}
+                            {next && order.status !== 'PLACED' && !(preparing && order.status === 'READY') && (
                               <Button
                                 size="sm"
                                 variant={order.status === 'READY' ? 'secondary' : 'primary'}
@@ -904,7 +985,7 @@ export const CafeteriaPage: React.FC = () => {
                       </TD>
                       <TD className="text-right text-ink tabular">
                         {formatCurrency(order.totalAmount)}
-                        {order.status === 'COLLECTED' && (
+                        {order.status === 'COLLECTED' && order.source === 'COUNTER' && (
                           <Button size="icon" variant="ghost" onClick={() => printKitchenReceipt(order)} aria-label={`Reprint ${order.orderToken}`}>
                             <Printer className="w-4 h-4" />
                           </Button>
@@ -1279,13 +1360,15 @@ export const CafeteriaPage: React.FC = () => {
       <Modal
         isOpen={!!cancelTarget}
         onClose={() => setCancelTarget(null)}
-        title={cancelTarget?.status === 'PLACED' ? 'Reject this order?' : 'Cancel this order?'}
+        title={cancelDish ? `Cancel ${cancelDish.name}?` : cancelTarget?.status === 'PLACED' ? 'Reject this order?' : 'Cancel this order?'}
         description={
-          cancelTarget
+          cancelTarget && cancelDish
+            ? `The rest of ${cancelTarget.orderToken} stays. ${formatCurrency(cancelDish.amount)} comes off the bill${cancelTarget.paymentMethod && !cancelTarget.demoPayment ? '. Return that money to the customer' : ''}.`
+            : cancelTarget
             ? `${cancelTarget.orderToken} for ${cancelTarget.user?.name ?? 'Walk-in'} will be ${cancelTarget.status === 'PLACED' ? 'rejected' : 'cancelled'}.${cancelTarget.user ? ' The customer will see your reason.' : ''} Return any money already paid.`
             : ''
         }
-        footer={<><Button variant="ghost" onClick={() => setCancelTarget(null)}>Keep order</Button><Button variant="danger" onClick={() => cancelTarget && advanceOrder(cancelTarget, 'CANCELLED')} isLoading={busyId === cancelTarget?.id} disabled={!cancelReason.trim()}>{cancelTarget?.status === 'PLACED' ? 'Reject order' : 'Cancel order'}</Button></>}
+        footer={<><Button variant="ghost" onClick={() => setCancelTarget(null)}>Keep order</Button><Button variant="danger" onClick={() => cancelDish ? void confirmDishCancel() : cancelTarget && advanceOrder(cancelTarget, 'CANCELLED')} isLoading={busyId === cancelTarget?.id} disabled={!cancelReason.trim()}>{cancelDish ? 'Cancel dish' : cancelTarget?.status === 'PLACED' ? 'Reject order' : 'Cancel order'}</Button></>}
         size="sm"
       >
         <div className="mb-3 flex flex-wrap gap-2">
@@ -1293,7 +1376,7 @@ export const CafeteriaPage: React.FC = () => {
             <Button key={reason} variant={cancelReason === reason ? 'primary' : 'secondary'} onClick={() => setCancelReason(reason)}>{reason}</Button>
           ))}
         </div>
-        <Input label={cancelTarget?.user ? 'Reason shown to the customer' : 'Cancellation reason'} placeholder="Why is the order being cancelled?" maxLength={200} value={cancelReason} onChange={event => setCancelReason(event.target.value)} />
+        <Input label={cancelTarget?.user ? 'Reason shown to the customer' : 'Cancellation reason'} placeholder={cancelDish ? 'Why is this dish being cancelled?' : 'Why is the order being cancelled?'} maxLength={200} value={cancelReason} onChange={event => setCancelReason(event.target.value)} />
       </Modal>
     </>
   );

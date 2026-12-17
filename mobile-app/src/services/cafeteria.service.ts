@@ -23,6 +23,8 @@ export interface HandoverOrder {
   items: Array<{ id: string; name: string; quantity: number; ready: boolean; handedOver: boolean }>;
 }
 
+export type DemoMethod = 'UPI' | 'CARD';
+
 export const cafeteriaService = {
   lookupHandover: async (proof: HandoverProof): Promise<HandoverOrder> => {
     const res = await api.post<{ success: boolean; data: HandoverOrder }>('/cafeteria/handover/lookup', proof);
@@ -90,12 +92,19 @@ export const cafeteriaService = {
     await api.delete(`/cafeteria/menu/${menuItemId}/reviews/mine`);
   },
 
+  getPaymentOptions: async (): Promise<{ demoPayments: boolean }> => {
+    const res = await api.get<{ success: boolean; data: { demoPayments: boolean } }>('/cafeteria/payment-options');
+    return res.data.data;
+  },
+
   placeOrder: async (data: {
     orderType: Order['orderType'];
     pickupTime?: string;
     tableNumber?: string;
     note?: string;
     offerCode?: string;
+    /** Pretend UPI/card payment, offered only when the server says so. */
+    demoPayment?: DemoMethod;
     items: Array<{ menuItemId: string; quantity: number }>;
   }): Promise<Order> => {
     const res = await api.post<{ success: boolean; data: Order }>('/cafeteria/orders', data);

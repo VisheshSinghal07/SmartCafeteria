@@ -1,13 +1,14 @@
 import { prisma } from '../../config/db';
 import { CounterPaymentMethod, MenuCategory, OrderSource, OrderStatus, OrderType, Prisma, Role } from '@prisma/client';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../utils/errors';
+import { config } from '../../config';
 import { settingsService } from '../settings/settings.service';
 import { emitMenuChanged, emitReviewsChanged } from './cafeteria.events';
 import { ORDER_FLOW, averageRating, canTransition, isFinalStatus, isValidPickupTime, isWithinOpeningHours } from './orderRules';
 import { notifyUser, notifyRoles } from '../../services/notification.service';
 import { getSocketIO } from '../../sockets/socket.server';
 import { pickupPin } from './pickupPin';
-import { orderIdFromCode } from './handoverCode';
+import { handoverCode, orderIdFromCode } from './handoverCode';
 import { afterResponse } from '../../utils/afterResponse';
 import { recordAudit } from '../../utils/audit';
 
@@ -22,10 +23,11 @@ interface OrderInput {
   pickupTime?: string;
   note?: string;
   offerCode?: string;
+  demoPayment?: 'UPI' | 'CARD';
   items: Array<{ menuItemId: string; quantity: number }>;
 }
 
-type CounterOrderInput = Omit<OrderInput, 'orderType' | 'tableNumber' | 'pickupTime' | 'offerCode'> & {
+type CounterOrderInput = Omit<OrderInput, 'orderType' | 'tableNumber' | 'pickupTime' | 'offerCode' | 'demoPayment'> & {
   requestId: string;
   paymentMethod: CounterPaymentMethod;
   callNumber?: number;
@@ -333,6 +335,11 @@ export class CafeteriaService {
       }
     }
 
+    const demoPayment = counter ? undefined : data.demoPayment;
+    if (demoPayment && !config.demoPayments) {
+      throw new BadRequestError('Online payment is not available. Pay at the counter instead.');
+    }
+
     // Merge duplicate lines for the same item instead of rejecting the
     // order outright — a client sending two lines for the same dish is a
     // normal thing to happen (e.g. adding one item twice from the UI).
@@ -430,7 +437,8 @@ export class CafeteriaService {
           id: counter?.requestId,
           userId: counter ? null : actorId,
           source: counter ? OrderSource.COUNTER : OrderSource.ONLINE,
-          paymentMethod: counter?.paymentMethod,
+          paymentMethod: counter?.paymentMethod ?? demoPayment,
+          demoPayment: !!demoPayment,
           cashReceivedPaise: counter?.cashReceivedPaise,
           callNumber: counter?.callNumber,
           orderType: data.orderType,
@@ -441,7 +449,8 @@ export class CafeteriaService {
           totalAmount,
           pickupTime: data.pickupTime ? new Date(data.pickupTime) : undefined,
           note: data.note,
-          status: counter ? OrderStatus.PREPARING : OrderStatus.PLACED,
+          // A paid order goes straight to the kitchen.
+          status: counter || demoPayment ? OrderStatus.PREPARING : OrderStatus.PLACED,
           orderItems: { create: orderItemData },
         },
       });
@@ -682,6 +691,76 @@ export class CafeteriaService {
     return result.order;
   }
 
+  /** Cancels one dish of an order: its price comes off the bill and its portions go back on the menu. */
+  async removeItem(orderId: string, itemId: string, reason: string, actor: { userId: string; role: Role }) {
+    if ((await prisma.orderItem.count({ where: { orderId } })) === 1) {
+      const only = await prisma.orderItem.findFirst({ where: { id: itemId, orderId } });
+      if (!only) throw new NotFoundError('That dish is no longer on this order');
+      // Nothing would be left, so this is a cancellation of the whole order.
+      return this.updateOrderStatus(orderId, OrderStatus.CANCELLED, actor, { reason });
+    }
+
+    let removed = { name: '', quantity: 0, amount: 0 };
+    let stocked: string | undefined;
+    const result = await this.changeItems(orderId, async tx => {
+      const line = await tx.orderItem.findFirst({ where: { id: itemId, orderId }, include: { menuItem: true } });
+      if (!line) throw new NotFoundError('That dish is no longer on this order');
+      if (line.handedOverAt) throw new ConflictError('That dish has already been handed over');
+      if ((await tx.orderItem.count({ where: { orderId } })) === 1) {
+        throw new ConflictError('This order was just updated by someone else — refresh and try again');
+      }
+      await tx.orderItem.delete({ where: { id: itemId } });
+      if (line.menuItem.stock !== null) {
+        await tx.$executeRaw`
+          UPDATE menu_items
+          SET stock = stock + ${line.quantity},
+              is_available = CASE WHEN stock = 0 AND is_archived = false THEN true ELSE is_available END
+          WHERE id = ${line.menuItemId} AND stock IS NOT NULL
+        `;
+        stocked = line.menuItemId;
+      }
+
+      // An offer discount is shared across the dishes, so this dish takes its share with it.
+      const current = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
+      const value = line.quantity * line.unitPrice;
+      const before = current.totalAmount + current.discountAmount;
+      const share = before > 0 ? Math.round(value * (current.discountAmount / before) * 100) / 100 : 0;
+      const amount = Math.round((value - share) * 100) / 100;
+      removed = { name: line.menuItem.name, quantity: line.quantity, amount };
+      await tx.order.update({
+        where: { id: orderId },
+        data: {
+          totalAmount: Math.max(0, Math.round((current.totalAmount - amount) * 100) / 100),
+          discountAmount: Math.max(0, Math.round((current.discountAmount - share) * 100) / 100),
+          removedItems: [...((current.removedItems as Prisma.JsonArray | null) ?? []), { ...removed, reason }],
+        },
+      });
+    });
+
+    if (stocked) emitMenuChanged([stocked], 'stock');
+    await this.announce(result, actor, false);
+    const { order } = result;
+    await afterResponse(async () => {
+      await recordAudit({
+        actorId: actor.userId,
+        action: 'cafeteria_order.item_cancel',
+        targetType: 'Order',
+        targetId: order.id,
+        metadata: { ...removed, reason },
+      });
+      if (!order.userId) return;
+      const refund = order.paymentMethod && !order.demoPayment ? ` Collect ₹${removed.amount} back at the counter.` : '';
+      await notifyUser({
+        userId: order.userId,
+        type: 'ORDER',
+        title: 'A dish was cancelled',
+        body: `${order.orderToken}: ${removed.quantity}× ${removed.name} was cancelled — ${reason}.${refund}`,
+        data: { orderId: order.id, status: order.status },
+      });
+    });
+    return order;
+  }
+
   /**
    * Changes an order's dishes and then derives the order's status from them. The order row is
    * locked, so two people acting on different dishes can't both miss that the order is finished.
@@ -704,8 +783,11 @@ export class CafeteriaService {
       }
       await change(tx, order);
       const waiting = await tx.orderItem.findMany({ where: { orderId, handedOverAt: null } });
+      // An unpaid order stays unpaid whatever happens to its dishes.
       const status =
-        waiting.length === 0 ? OrderStatus.COLLECTED : waiting.some(i => i.readyAt) ? OrderStatus.READY : OrderStatus.PREPARING;
+        order.status === OrderStatus.PLACED
+          ? OrderStatus.PLACED
+          : waiting.length === 0 ? OrderStatus.COLLECTED : waiting.some(i => i.readyAt) ? OrderStatus.READY : OrderStatus.PREPARING;
       await tx.order.update({ where: { id: orderId }, data: { status } });
       return { previous: order.status, order: await tx.order.findUniqueOrThrow({ where: { id: orderId }, include: orderInclude }) };
     });
@@ -753,6 +835,16 @@ export class CafeteriaService {
   }
 
   /** What the person handing food over sees after a scan, or after typing the number and PIN. */
+  /** The QR code and PIN printed on a counter bill. App customers have theirs on their phone. */
+  async getSlipCodes(orderId: string) {
+    const order = await prisma.order.findUnique({ where: { id: orderId }, select: { id: true, status: true, source: true } });
+    if (!order) throw new NotFoundError('Order not found');
+    if (order.source !== OrderSource.COUNTER || order.status === OrderStatus.CANCELLED) {
+      throw new ConflictError('Only counter orders have a printed collection code');
+    }
+    return { handoverCode: handoverCode(order.id), pickupPin: pickupPin(order.id) };
+  }
+
   async findForHandover(proof: { code?: string; orderNumber?: number; pin?: string }) {
     let orderId = proof.code ? orderIdFromCode(proof.code) : null;
     if (!proof.code && proof.orderNumber && proof.pin) {

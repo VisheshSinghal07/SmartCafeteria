@@ -88,6 +88,8 @@ export interface Order {
   userId: string | null;
   source?: 'ONLINE' | 'COUNTER';
   paymentMethod?: CounterPaymentMethod | null;
+  /** Paid through the demo screen: no money was taken. */
+  demoPayment?: boolean;
   cashReceivedPaise?: number | null;
   callNumber?: number | null;
   discountAmount?: number;
@@ -96,6 +98,8 @@ export interface Order {
   orderToken: string;
   status: OrderStatus;
   pickupTime?: string;
+  /** Dishes the counter cancelled out of this order. */
+  removedItems?: { name: string; quantity: number; amount: number; reason: string }[] | null;
   totalAmount: number;
   note?: string;
   createdAt: string;

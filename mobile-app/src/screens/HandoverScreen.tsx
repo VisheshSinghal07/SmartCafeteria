@@ -1,8 +1,8 @@
-import React, { useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Vibration, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { AlertCircle, Check, CheckCircle2, Clock, LogOut, X } from 'lucide-react-native';
+import { AlertCircle, Check, CheckCircle2, Clock, LogOut, ScanLine, X } from 'lucide-react-native';
 import { AppText } from '../components/AppText';
 import { Button } from '../components/Button';
 import { Card } from '../components/Card';
@@ -27,6 +27,9 @@ export const HandoverScreen: React.FC = () => {
   const [busy, setBusy] = useState(false);
   // The camera reports the same code many times a second; only the first one counts.
   const handled = useRef(false);
+  // The phone's own full-screen scanner (Google's on Android, Apple's on iOS) reads codes far faster
+  // than the in-page camera, so the in-page camera is only a fallback.
+  const [fastScanner, setFastScanner] = useState(CameraView.isModernBarcodeScannerAvailable);
 
   const show = (next: HandoverOrder) => {
     setOrder(next);
@@ -45,6 +48,33 @@ export const HandoverScreen: React.FC = () => {
     } finally {
       setBusy(false);
     }
+  };
+
+  const onScan = (data: string) => {
+    if (handled.current) return;
+    handled.current = true;
+    Vibration.vibrate(60);
+    void lookup({ code: data });
+  };
+  const onScanRef = useRef(onScan);
+  onScanRef.current = onScan;
+
+  useEffect(() => {
+    if (!CameraView.isModernBarcodeScannerAvailable) return undefined;
+    const subscription = CameraView.onModernBarcodeScanned(({ data }) => {
+      // Android closes its scanner by itself.
+      if (Platform.OS === 'ios') void CameraView.dismissScanner();
+      onScanRef.current(data);
+    });
+    return () => subscription.remove();
+  }, []);
+
+  const openScanner = () => {
+    reset();
+    CameraView.launchScanner({ barcodeTypes: ['qr'] }).catch((error: unknown) => {
+      // Closing the scanner is not a failure; anything else means this phone can't use it.
+      if (!/cancel/i.test(String(error))) setFastScanner(false);
+    });
   };
 
   const reset = () => {
@@ -194,6 +224,19 @@ export const HandoverScreen: React.FC = () => {
                   onPress={() => lookup({ orderNumber: Number(number.replace(/\D/g, '')), pin })}
                 />
               </View>
+            ) : fastScanner ? (
+              <Pressable
+                onPress={openScanner}
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityLabel="Scan a QR code"
+                style={({ pressed }) => [styles.scanButton, pressed && styles.scanPressed]}
+              >
+                <ScanLine size={64} color={colors.canvas} />
+                <AppText variant="heading" tone="onInk">
+                  {busy ? 'Finding the order…' : 'Tap to scan'}
+                </AppText>
+              </Pressable>
             ) : !permission?.granted ? (
               <Card style={styles.form}>
                 <AppText variant="body">The camera is needed to scan QR codes.</AppText>
@@ -206,11 +249,7 @@ export const HandoverScreen: React.FC = () => {
                     style={StyleSheet.absoluteFill}
                     facing="back"
                     barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-                    onBarcodeScanned={({ data }) => {
-                      if (handled.current) return;
-                      handled.current = true;
-                      void lookup({ code: data });
-                    }}
+                    onBarcodeScanned={({ data }) => onScan(data)}
                   />
                   <View style={styles.frame} pointerEvents="none" />
                 </View>
@@ -233,7 +272,7 @@ export const HandoverScreen: React.FC = () => {
               isLoading={busy}
             />
           ) : (
-            <Button title="Scan another" onPress={reset} />
+            <Button title="Scan another" onPress={fastScanner && !typing ? openScanner : reset} />
           )}
         </View>
       )}
@@ -303,6 +342,8 @@ const styles = StyleSheet.create({
   tab: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 40, borderRadius: 10 },
   tabOn: { backgroundColor: colors.surface },
   form: { marginTop: spacing.sm },
+  scanButton: { aspectRatio: 1, borderRadius: 24, backgroundColor: colors.ink, alignItems: 'center', justifyContent: 'center', gap: spacing.lg },
+  scanPressed: { opacity: 0.85 },
   camera: { aspectRatio: 0.85, borderRadius: 20, overflow: 'hidden', backgroundColor: colors.ink, alignItems: 'center', justifyContent: 'center' },
   frame: { width: '68%', aspectRatio: 1, borderRadius: 24, borderWidth: 3, borderColor: colors.canvas },
   gap: { marginTop: spacing.md },

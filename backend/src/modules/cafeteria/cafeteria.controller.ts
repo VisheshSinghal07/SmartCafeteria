@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { config } from '../../config';
 import { cafeteriaService } from './cafeteria.service';
 import { withPickupPin } from './pickupPin';
 import { withCancellation } from './cancellation';
@@ -116,6 +117,15 @@ export class CafeteriaController {
     }
   }
 
+  async removeItem(req: Request, res: Response, next: NextFunction) {
+    try {
+      const order = await cafeteriaService.removeItem(req.params.id, req.params.itemId, req.body.reason, req.user!);
+      return sendSuccess(res, order, 'Dish cancelled');
+    } catch (error) {
+      return next(error);
+    }
+  }
+
   async lookupHandover(req: Request, res: Response, next: NextFunction) {
     try {
       return sendSuccess(res, await cafeteriaService.findForHandover(req.body), 'Order found');
@@ -196,6 +206,18 @@ export class CafeteriaController {
     try {
       await cafeteriaService.deleteReview(req.params.id, req.params.reviewId);
       return sendSuccess(res, null, 'Review removed');
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  getPaymentOptions(_req: Request, res: Response) {
+    return sendSuccess(res, { demoPayments: config.demoPayments }, 'Payment options retrieved');
+  }
+
+  async getSlipCodes(req: Request, res: Response, next: NextFunction) {
+    try {
+      return sendSuccess(res, await cafeteriaService.getSlipCodes(req.params.id), 'Collection code retrieved');
     } catch (error) {
       return next(error);
     }

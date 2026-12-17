@@ -74,6 +74,8 @@ export interface Order {
   cancelReason?: string;
   status: 'PLACED' | 'ACCEPTED' | 'PREPARING' | 'READY' | 'COLLECTED' | 'CANCELLED';
   pickupTime?: string;
+  /** Dishes the counter cancelled out of this order. */
+  removedItems?: { name: string; quantity: number; amount: number; reason: string }[] | null;
   totalAmount: number;
   note?: string;
   createdAt: string;

@@ -324,7 +324,8 @@ const OrderCard: React.FC<OrderCardProps> = ({ order, onCancel, onReorder, reord
         <View style={styles.pinBox} accessible accessibilityLabel={`Pickup PIN ${order.pickupPin.split('').join(' ')}`}>
           {order.handoverCode && (
             <View style={styles.qr} accessible accessibilityLabel="QR code to show at the counter">
-              <QRCode value={order.handoverCode} size={180} />
+              {/* Low error correction means bigger squares, which scanners read faster. */}
+              <QRCode value={order.handoverCode} size={220} ecl="L" />
             </View>
           )}
           <AppText variant="caption" tone="ink2">
@@ -384,6 +385,24 @@ const OrderCard: React.FC<OrderCardProps> = ({ order, onCancel, onReorder, reord
           </Pressable>
         ))}
       </View>
+
+      {!!order.removedItems?.length && (
+        <View style={styles.cancelBox}>
+          <AppText variant="label" tone="critical">
+            Cancelled by the counter
+          </AppText>
+          {order.removedItems.map((dish, index) => (
+            <View key={index}>
+              <AppText variant="callout" tone="ink2">
+                {dish.quantity}× {dish.name} · {formatCurrency(dish.amount)}
+              </AppText>
+              <AppText variant="caption" tone="ink3">
+                {dish.reason}
+              </AppText>
+            </View>
+          ))}
+        </View>
+      )}
 
       {order.note && (
         <AppText variant="caption" tone="ink3" style={styles.note}>

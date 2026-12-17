@@ -27,6 +27,8 @@ const envSchema = z
     // Comma-separated list of allowed browser/app origins for CORS.
     // Left unset in development to keep local Expo/Vite ports frictionless.
     CORS_ORIGINS: z.string().optional(),
+    // 'true' offers pretend UPI/card payments in the app. No money is taken, so never set it for real use.
+    DEMO_PAYMENTS: z.enum(['true', 'false']).optional(),
 
     UPLOAD_DIR: z.string().default('uploads'),
     MAX_UPLOAD_MB: z.coerce.number().positive().default(5),

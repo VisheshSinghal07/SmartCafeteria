@@ -70,6 +70,8 @@ export const createOrderSchema = z.object({
     pickupTime: z.string().datetime().optional(),
     note: z.string().max(500).optional(),
     offerCode: z.string().optional(),
+    // Pretend online payment; only accepted when the server has DEMO_PAYMENTS on.
+    demoPayment: z.enum(['UPI', 'CARD']).optional(),
     items: z
       .array(
         z.object({
@@ -93,7 +95,7 @@ export const updateOrderStatusSchema = z.object({
 });
 
 export const createCounterOrderSchema = z.object({
-  body: createOrderSchema.shape.body.omit({ orderType: true, tableNumber: true, pickupTime: true, offerCode: true }).extend({
+  body: createOrderSchema.shape.body.omit({ orderType: true, tableNumber: true, pickupTime: true, offerCode: true, demoPayment: true }).extend({
     requestId: z.string().uuid(),
     paymentMethod: z.nativeEnum(CounterPaymentMethod),
     callNumber: z.number().int().min(1).max(999).optional(),
@@ -103,6 +105,10 @@ export const createCounterOrderSchema = z.object({
     data => data.paymentMethod === CounterPaymentMethod.CASH ? data.cashReceivedPaise !== undefined : data.cashReceivedPaise === undefined,
     { path: ['cashReceivedPaise'], message: 'Enter the amount received for cash payments only' }
   ),
+});
+
+export const removeItemSchema = z.object({
+  body: z.object({ reason: z.string().trim().min(1, 'Give a reason so the customer knows why').max(200) }),
 });
 
 export const setItemReadySchema = z.object({

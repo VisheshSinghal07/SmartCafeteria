@@ -24,6 +24,8 @@ export const config = {
     max: env.RATE_LIMIT_MAX_REQUESTS,
   },
 
+  demoPayments: env.DEMO_PAYMENTS === 'true',
+
   cors: {
     // Empty allowlist in non-production means "allow any origin" — convenient
     // for local dev against Expo/Vite's constantly-changing ports. In

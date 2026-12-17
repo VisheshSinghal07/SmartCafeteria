@@ -106,6 +106,16 @@ export const cafeteriaService = {
     return res.data.data;
   },
 
+  cancelDish: async (orderId: string, itemId: string, reason: string): Promise<Order> => {
+    const res = await api.post<ApiResponse<Order>>(`/cafeteria/orders/${orderId}/items/${itemId}/cancel`, { reason });
+    return res.data.data!;
+  },
+
+  getSlipCodes: async (id: string): Promise<{ handoverCode: string; pickupPin: string }> => {
+    const res = await api.get<ApiResponse<{ handoverCode: string; pickupPin: string }>>(`/cafeteria/orders/${id}/slip`);
+    return res.data.data!;
+  },
+
   updateOrderStatus: async (id: string, status: OrderStatus, options?: { reason?: string; expectedStatus?: OrderStatus; paymentMethod?: CounterPaymentMethod }): Promise<Order> => {
     const res = await api.patch<ApiResponse<Order>>(`/cafeteria/orders/${id}/status`, { status, ...options });
     return res.data.data;

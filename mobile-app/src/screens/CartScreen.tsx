@@ -5,13 +5,14 @@ import { ShoppingBag } from 'lucide-react-native';
 import { isKitchenOpenAt, kitchenHoursLabel, useCampusStore } from '../store/campusStore';
 import { CampusSettings } from '../types';
 import { lineProblem, maxQuantityFor, useCartStore, cartTotal } from '../store/cartStore';
-import { cafeteriaService } from '../services/cafeteria.service';
+import { cafeteriaService, DemoMethod } from '../services/cafeteria.service';
 import { AppText } from '../components/AppText';
 import { Button } from '../components/Button';
 import { Chips, Segmented } from '../components/Chips';
 import { Field } from '../components/Field';
 import { Screen, SectionLabel, StickyFooter } from '../components/Screen';
 import { EmptyState, Stepper, VegMark } from '../components/Bits';
+import { PaymentChoice, PaymentMethodList, DemoPaymentSheet } from '../components/Payment';
 import { colors, radius, spacing } from '../theme';
 import { formatCurrency, formatTime, getErrorMessage } from '../lib/format';
 
@@ -53,10 +54,22 @@ export const CartScreen: React.FC = () => {
   const [table, setTable] = useState('');
   const [placing, setPlacing] = useState(false);
 
+  // UPI and card appear only if the server has demo payments switched on.
+  const [demoPayments, setDemoPayments] = useState(false);
+  useEffect(() => {
+    cafeteriaService
+      .getPaymentOptions()
+      .then(options => setDemoPayments(options.demoPayments))
+      .catch(() => undefined);
+  }, []);
+  const [chosenPayment, setPayment] = useState<PaymentChoice>('COUNTER');
+  const payment: PaymentChoice = demoPayments ? chosenPayment : 'COUNTER';
+  const [paying, setPaying] = useState<DemoMethod | null>(null);
+
   const total = cartTotal(lines);
   const blocked = lines.some(l => lineProblem(l) !== null);
 
-  const handlePlace = async () => {
+  const handlePlace = async (paidBy?: DemoMethod) => {
     if (!kitchenOpen) {
       Alert.alert('The kitchen is closed', `Orders open again during kitchen hours (${kitchenHoursLabel(campus)}).`);
       return;
@@ -75,6 +88,11 @@ export const CartScreen: React.FC = () => {
       Alert.alert('That pickup time has passed', 'Pick another time and try again.');
       return;
     }
+    // Online methods show the payment screen first; the order is sent once that is confirmed.
+    if (payment !== 'COUNTER' && !paidBy) {
+      setPaying(payment);
+      return;
+    }
     if (placing) return;
     setPlacing(true);
     try {
@@ -83,13 +101,16 @@ export const CartScreen: React.FC = () => {
         pickupTime: slot?.at.toISOString(),
         tableNumber: orderType === 'DINE_IN' ? table.trim() : undefined,
         note: note.trim() || undefined,
+        demoPayment: paidBy,
         items: lines.map(l => ({ menuItemId: l.item.id, quantity: l.quantity })),
       });
+      setPaying(null);
       clear();
       setNote('');
       setTable('');
       navigation.navigate('Orders', { placedOrderId: order.id });
     } catch (error) {
+      setPaying(null);
       Alert.alert('Could not place order', getErrorMessage(error));
     } finally {
       setPlacing(false);
@@ -157,7 +178,7 @@ export const CartScreen: React.FC = () => {
               </AppText>
             )}
             <AppText variant="caption" tone="ink3" style={styles.helper}>
-              Cooking starts once you’ve paid at the counter. Collect with the code shown when it’s ready.
+              Collect with the code shown when it’s ready.
             </AppText>
           </>
         )}
@@ -173,17 +194,7 @@ export const CartScreen: React.FC = () => {
         <Field value={note} onChangeText={setNote} placeholder="Optional — e.g. less spicy, no onions" />
 
         <SectionLabel>Payment</SectionLabel>
-        <View style={styles.payment} accessible accessibilityRole="radio" accessibilityState={{ selected: true }}>
-          <View style={styles.radio}>
-            <View style={styles.radioDot} />
-          </View>
-          <View style={styles.flexText}>
-            <AppText variant="bodyMedium">Pay at counter</AppText>
-            <AppText variant="caption" tone="ink3">
-              Cash, UPI or card. We start cooking once you’ve paid.
-            </AppText>
-          </View>
-        </View>
+        <PaymentMethodList value={payment} onChange={setPayment} demoPayments={demoPayments} />
 
         <View style={styles.totals}>
           <View style={styles.totalRow}>
@@ -195,12 +206,20 @@ export const CartScreen: React.FC = () => {
 
       <StickyFooter aboveTabBar>
         <Button
-          title={blocked ? 'Update unavailable items' : `Place order · ${formatCurrency(total)}`}
-          onPress={handlePlace}
+          title={blocked ? 'Update unavailable items' : `${payment === 'COUNTER' ? 'Place order' : 'Pay'} · ${formatCurrency(total)}`}
+          onPress={() => void handlePlace()}
           isLoading={placing}
           disabled={blocked || !kitchenOpen}
         />
       </StickyFooter>
+
+      <DemoPaymentSheet
+        method={paying}
+        amount={formatCurrency(total)}
+        busy={placing}
+        onPay={method => void handlePlace(method)}
+        onClose={() => setPaying(null)}
+      />
     </KeyboardAvoidingView>
   );
 };
@@ -220,18 +239,6 @@ const styles = StyleSheet.create({
   flexText: { flex: 1 },
   linePrice: { marginTop: 2, marginLeft: 22 },
   helper: { marginTop: spacing.sm },
-  payment: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    padding: spacing.lg,
-    borderRadius: radius.lg,
-    borderWidth: 1.5,
-    borderColor: colors.ink,
-    backgroundColor: colors.surface,
-  },
-  radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: colors.ink, alignItems: 'center', justifyContent: 'center' },
-  radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.ink },
   totals: {
     marginTop: spacing.xxl,
     paddingTop: spacing.lg,

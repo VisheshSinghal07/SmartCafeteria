@@ -244,6 +244,9 @@ model Order {
   userId      String?     @map("user_id")
   source      OrderSource @default(ONLINE)
   paymentMethod CounterPaymentMethod? @map("payment_method")
+  demoPayment   Boolean               @default(false) @map("demo_payment")
+  // Dishes the counter cancelled, kept so the customer can see what went and why.
+  removedItems  Json?                 @map("removed_items")
   cashReceivedPaise Int?  @map("cash_received_paise")
   callNumber  Int?        @map("call_number")
   orderType   OrderType   @default(PICKUP) @map("order_type")
