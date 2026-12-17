@@ -107,6 +107,34 @@ export class CafeteriaController {
     }
   }
 
+  async setItemReady(req: Request, res: Response, next: NextFunction) {
+    try {
+      const order = await cafeteriaService.setItemReady(req.params.id, req.params.itemId, req.body.ready, req.user!);
+      return sendSuccess(res, order, 'Dish updated');
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async lookupHandover(req: Request, res: Response, next: NextFunction) {
+    try {
+      return sendSuccess(res, await cafeteriaService.findForHandover(req.body), 'Order found');
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async handOver(req: Request, res: Response, next: NextFunction) {
+    try {
+      // The proof is checked again, so only an order whose code was shown can be handed over.
+      const { id } = await cafeteriaService.findForHandover(req.body);
+      await cafeteriaService.handOver(id, req.body.itemIds, req.user!);
+      return sendSuccess(res, await cafeteriaService.findForHandover(req.body), 'Handed over');
+    } catch (error) {
+      return next(error);
+    }
+  }
+
   async getOrderById(req: Request, res: Response, next: NextFunction) {
     try {
       const order = await cafeteriaService.getOrderById(req.params.id, { userId: req.user!.userId, role: req.user!.role });
@@ -204,7 +232,7 @@ export class CafeteriaController {
       const order = await cafeteriaService.updateOrderStatus(req.params.id, req.body.status, {
         userId: req.user!.userId,
         role: req.user!.role,
-      }, { reason: req.body.reason, expectedStatus: req.body.expectedStatus });
+      }, { reason: req.body.reason, expectedStatus: req.body.expectedStatus, paymentMethod: req.body.paymentMethod });
       return sendSuccess(res, order, 'Order status updated');
     } catch (error) {
       return next(error);

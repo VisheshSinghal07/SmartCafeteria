@@ -87,6 +87,8 @@ export const updateOrderStatusSchema = z.object({
     // Required when the counter cancels someone else's order.
     reason: z.string().trim().max(200).optional(),
     expectedStatus: z.nativeEnum(OrderStatus).optional(),
+    // How the customer paid at the counter; needed to send an app order to the kitchen.
+    paymentMethod: z.nativeEnum(CounterPaymentMethod).optional(),
   }),
 });
 
@@ -101,6 +103,21 @@ export const createCounterOrderSchema = z.object({
     data => data.paymentMethod === CounterPaymentMethod.CASH ? data.cashReceivedPaise !== undefined : data.cashReceivedPaise === undefined,
     { path: ['cashReceivedPaise'], message: 'Enter the amount received for cash payments only' }
   ),
+});
+
+export const setItemReadySchema = z.object({
+  body: z.object({ ready: z.boolean() }),
+});
+
+// Either the scanned code, or the order number and PIN read out by the customer.
+const handoverProof = {
+  code: z.string().trim().min(1).max(200).optional(),
+  orderNumber: z.number().int().positive().optional(),
+  pin: z.string().trim().regex(/^\d{4}$/, 'The PIN is 4 digits').optional(),
+};
+export const handoverLookupSchema = z.object({ body: z.object(handoverProof) });
+export const handoverSchema = z.object({
+  body: z.object({ ...handoverProof, itemIds: z.array(z.string().min(1)).min(1).max(100) }),
 });
 
 export const collectOrderSchema = z.object({

@@ -106,9 +106,14 @@ export const cafeteriaService = {
     return res.data.data;
   },
 
-  updateOrderStatus: async (id: string, status: OrderStatus, options?: { reason?: string; expectedStatus?: OrderStatus }): Promise<Order> => {
+  updateOrderStatus: async (id: string, status: OrderStatus, options?: { reason?: string; expectedStatus?: OrderStatus; paymentMethod?: CounterPaymentMethod }): Promise<Order> => {
     const res = await api.patch<ApiResponse<Order>>(`/cafeteria/orders/${id}/status`, { status, ...options });
     return res.data.data;
+  },
+
+  /** Ticks one dish of an order as ready, or takes the tick back. */
+  setItemReady: async (orderId: string, itemId: string, ready: boolean): Promise<void> => {
+    await api.patch(`/cafeteria/orders/${orderId}/items/${itemId}`, { ready });
   },
 
   collectOrder: async (order: Order, code: string): Promise<Order> => {

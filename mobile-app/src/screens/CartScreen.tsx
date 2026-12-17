@@ -157,7 +157,7 @@ export const CartScreen: React.FC = () => {
               </AppText>
             )}
             <AppText variant="caption" tone="ink3" style={styles.helper}>
-              We’ll start cooking so it’s ready when you arrive. Collect from the counter with the PIN shown when it’s ready.
+              Cooking starts once you’ve paid at the counter. Collect with the code shown when it’s ready.
             </AppText>
           </>
         )}
@@ -171,6 +171,19 @@ export const CartScreen: React.FC = () => {
 
         <SectionLabel>Note for the kitchen</SectionLabel>
         <Field value={note} onChangeText={setNote} placeholder="Optional — e.g. less spicy, no onions" />
+
+        <SectionLabel>Payment</SectionLabel>
+        <View style={styles.payment} accessible accessibilityRole="radio" accessibilityState={{ selected: true }}>
+          <View style={styles.radio}>
+            <View style={styles.radioDot} />
+          </View>
+          <View style={styles.flexText}>
+            <AppText variant="bodyMedium">Pay at counter</AppText>
+            <AppText variant="caption" tone="ink3">
+              Cash, UPI or card. We start cooking once you’ve paid.
+            </AppText>
+          </View>
+        </View>
 
         <View style={styles.totals}>
           <View style={styles.totalRow}>
@@ -207,6 +220,18 @@ const styles = StyleSheet.create({
   flexText: { flex: 1 },
   linePrice: { marginTop: 2, marginLeft: 22 },
   helper: { marginTop: spacing.sm },
+  payment: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    borderWidth: 1.5,
+    borderColor: colors.ink,
+    backgroundColor: colors.surface,
+  },
+  radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: colors.ink, alignItems: 'center', justifyContent: 'center' },
+  radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.ink },
   totals: {
     marginTop: spacing.xxl,
     paddingTop: spacing.lg,

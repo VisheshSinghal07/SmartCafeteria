@@ -12,7 +12,28 @@ export interface MenuFilters {
   excludeAllergens?: string[];
 }
 
+export type HandoverProof = { code: string } | { orderNumber: number; pin: string };
+
+export interface HandoverOrder {
+  id: string;
+  orderToken: string;
+  callNumber: number | null;
+  customer: string;
+  status: Order['status'];
+  items: Array<{ id: string; name: string; quantity: number; ready: boolean; handedOver: boolean }>;
+}
+
 export const cafeteriaService = {
+  lookupHandover: async (proof: HandoverProof): Promise<HandoverOrder> => {
+    const res = await api.post<{ success: boolean; data: HandoverOrder }>('/cafeteria/handover/lookup', proof);
+    return res.data.data;
+  },
+
+  handOver: async (proof: HandoverProof, itemIds: string[]): Promise<HandoverOrder> => {
+    const res = await api.post<{ success: boolean; data: HandoverOrder }>('/cafeteria/handover', { ...proof, itemIds });
+    return res.data.data;
+  },
+
   getMenu: async (filters: MenuFilters = {}): Promise<MenuItem[]> => {
     const res = await api.get<{ success: boolean; data: MenuItem[] }>('/cafeteria/menu', {
       params: {

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Alert, StyleSheet, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
-import { Activity, Bell, KeyRound, LogOut, Pencil } from 'lucide-react-native';
+import { Activity, Bell, KeyRound, LogOut, Pencil, ScanLine } from 'lucide-react-native';
 import { useAuthStore } from '../store/authStore';
 import { AppText } from '../components/AppText';
 import { Card } from '../components/Card';
@@ -88,6 +88,21 @@ export const ProfileScreen: React.FC = () => {
           </View>
         )}
       </Card>
+
+      {(user?.role === 'CAFETERIA_STAFF' || user?.role === 'ADMIN') && (
+        <>
+          <SectionLabel>Counter</SectionLabel>
+          <ListGroup>
+            <ListItem
+              icon={icon(ScanLine)}
+              title="Hand over food"
+              subtitle="Scan a customer’s QR code"
+              onPress={() => navigation.navigate('Handover')}
+              last
+            />
+          </ListGroup>
+        </>
+      )}
 
       <SectionLabel>Activity</SectionLabel>
       <ListGroup>

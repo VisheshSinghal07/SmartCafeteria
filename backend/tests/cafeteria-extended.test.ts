@@ -32,7 +32,7 @@ const order = (token: string, menuItemId: string, quantity = 1, extra: object = 
     .send({ orderType: 'PICKUP', items: [{ menuItemId, quantity }], ...extra });
 
 const setStatus = (token: string, id: string, status: string) =>
-  request(app).patch(`/api/v1/cafeteria/orders/${id}/status`).set('Authorization', authed(token)).send({ status });
+  request(app).patch(`/api/v1/cafeteria/orders/${id}/status`).set('Authorization', authed(token)).send({ status, ...(status === 'ACCEPTED' && { paymentMethod: 'CASH' }) });
 
 /** Hands a READY order over the way the counter does: with the customer's PIN. */
 const collect = async (id: string) =>
@@ -67,7 +67,7 @@ describe('order status flow', () => {
     const placed = await order(student.accessToken, plain.id);
     const id = placed.body.data.id;
 
-    expect((await setStatus(staffToken, id, 'PREPARING')).status).toBe(409);
+    expect((await setStatus(staffToken, id, 'READY')).status).toBe(409);
     expect((await setStatus(staffToken, id, 'ACCEPTED')).status).toBe(200);
     const staleRejection = await request(app).patch(`/api/v1/cafeteria/orders/${id}/status`)
       .set('Authorization', authed(staffToken))

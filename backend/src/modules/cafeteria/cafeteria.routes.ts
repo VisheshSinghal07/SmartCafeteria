@@ -9,6 +9,9 @@ import {
   createCounterOrderSchema,
   updateOrderStatusSchema,
   collectOrderSchema,
+  setItemReadySchema,
+  handoverLookupSchema,
+  handoverSchema,
   createOfferSchema,
   updateOfferSchema,
   upsertReviewSchema,
@@ -54,5 +57,11 @@ router.post('/orders', requireVerifiedEmail, validate(createOrderSchema), cafete
 router.post('/orders/counter', requireRoles(Role.CAFETERIA_STAFF, Role.ADMIN), validate(createCounterOrderSchema), cafeteriaController.createCounterOrder);
 router.patch('/orders/:id/status', validate(updateOrderStatusSchema), cafeteriaController.updateOrderStatus);
 router.post('/orders/:id/collect', requireRoles(Role.CAFETERIA_STAFF, Role.ADMIN), validate(collectOrderSchema), cafeteriaController.collectOrder);
+router.patch('/orders/:id/items/:itemId', requireRoles(Role.CAFETERIA_STAFF, Role.ADMIN), validate(setItemReadySchema), cafeteriaController.setItemReady);
+
+// Handing food over, by scanning the customer's QR code
+const handoverRoles = requireRoles(Role.HANDOVER, Role.CAFETERIA_STAFF, Role.ADMIN);
+router.post('/handover/lookup', handoverRoles, validate(handoverLookupSchema), cafeteriaController.lookupHandover);
+router.post('/handover', handoverRoles, validate(handoverSchema), cafeteriaController.handOver);
 
 export const cafeteriaRoutes = router;

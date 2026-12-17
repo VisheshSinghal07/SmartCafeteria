@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { orderLabel, orderTone } from '../lib/status';
 import { formatCurrency, formatTime } from '../lib/utils';
-import { Order } from '../types';
+import { CounterPaymentMethod, Order } from '../types';
+import { PayButtons } from './PayButtons';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
 import { Card } from './ui/Card';
@@ -11,7 +12,7 @@ interface Props {
   orders: Order[] | null;
   unavailable: boolean;
   busyId: string | null;
-  onApprove: (order: Order) => void;
+  onApprove: (order: Order, method: CounterPaymentMethod) => void;
   onReject: (order: Order) => void;
 }
 
@@ -23,7 +24,7 @@ export function RecentCafeteriaOrders({ orders, unavailable, busyId, onApprove, 
     order.source !== 'COUNTER' && order.status === 'PLACED' ? (
       <div className="flex flex-wrap gap-1.5">
         <Button size="sm" variant="danger-soft" disabled={busyId === order.id} onClick={() => { setSelectedId(null); onReject(order); }}>Reject</Button>
-        <Button size="sm" isLoading={busyId === order.id} onClick={() => onApprove(order)}>Accept &amp; print</Button>
+        <PayButtons busy={busyId === order.id} onPaid={method => onApprove(order, method)} />
       </div>
     ) : null;
 

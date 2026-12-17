@@ -3,8 +3,8 @@ import type { OrderStatus, Role } from '../types';
 export type Tone = 'neutral' | 'ok' | 'warn' | 'critical' | 'info';
 
 export const orderLabel: Record<OrderStatus, string> = {
-  PLACED: 'New',
-  ACCEPTED: 'Accepted',
+  PLACED: 'Pay at counter',
+  ACCEPTED: 'Preparing',
   PREPARING: 'Preparing',
   READY: 'Ready',
   COLLECTED: 'Collected',
@@ -28,8 +28,8 @@ export const orderTone = (status: OrderStatus): Tone => {
 };
 
 export const orderNextAction: Partial<Record<OrderStatus, { status: OrderStatus; label: string }>> = {
-  PLACED: { status: 'ACCEPTED', label: 'Approve & print' },
-  ACCEPTED: { status: 'PREPARING', label: 'Start preparing' },
+  PLACED: { status: 'PREPARING', label: 'Mark paid' },
+  ACCEPTED: { status: 'READY', label: 'Mark ready' },
   PREPARING: { status: 'READY', label: 'Mark ready' },
   READY: { status: 'COLLECTED', label: 'Mark collected' },
 };
@@ -39,4 +39,5 @@ export const roleLabel: Record<Role, string> = {
   FACULTY: 'Faculty',
   STUDENT: 'Student',
   CAFETERIA_STAFF: 'Cafeteria staff',
+  HANDOVER: 'Food handover',
 };

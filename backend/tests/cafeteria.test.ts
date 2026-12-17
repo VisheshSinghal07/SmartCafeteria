@@ -131,7 +131,7 @@ describe('PATCH /cafeteria/orders/:id/status — cancellation window', () => {
     await request(app)
       .patch(`/api/v1/cafeteria/orders/${order.body.data.id}/status`)
       .set('Authorization', authed(cafeteriaStaff.body.data.accessToken))
-      .send({ status: 'ACCEPTED' });
+      .send({ status: 'ACCEPTED', paymentMethod: 'CASH' });
 
     await request(app)
       .patch(`/api/v1/cafeteria/orders/${order.body.data.id}/status`)

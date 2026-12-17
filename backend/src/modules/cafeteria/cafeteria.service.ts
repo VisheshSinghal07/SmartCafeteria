@@ -3,10 +3,11 @@ import { CounterPaymentMethod, MenuCategory, OrderSource, OrderStatus, OrderType
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../utils/errors';
 import { settingsService } from '../settings/settings.service';
 import { emitMenuChanged, emitReviewsChanged } from './cafeteria.events';
-import { ORDER_FLOW, averageRating, canTransition, isValidPickupTime, isWithinOpeningHours } from './orderRules';
+import { ORDER_FLOW, averageRating, canTransition, isFinalStatus, isValidPickupTime, isWithinOpeningHours } from './orderRules';
 import { notifyUser, notifyRoles } from '../../services/notification.service';
 import { getSocketIO } from '../../sockets/socket.server';
 import { pickupPin } from './pickupPin';
+import { orderIdFromCode } from './handoverCode';
 import { afterResponse } from '../../utils/afterResponse';
 import { recordAudit } from '../../utils/audit';
 
@@ -490,7 +491,7 @@ export class CafeteriaService {
     id: string,
     status: OrderStatus,
     actor: { userId: string; role: Role },
-    { tokenVerified = false, reason, expectedStatus }: { tokenVerified?: boolean; reason?: string; expectedStatus?: OrderStatus } = {}
+    { tokenVerified = false, reason, expectedStatus, paymentMethod }: { tokenVerified?: boolean; reason?: string; expectedStatus?: OrderStatus; paymentMethod?: CounterPaymentMethod } = {}
   ) {
     const order = await prisma.order.findUnique({ where: { id } });
     if (!order) throw new NotFoundError('Order not found');
@@ -521,12 +522,30 @@ export class CafeteriaService {
       throw new ForbiddenError('Only cafeteria staff can update this status');
     }
 
+    // App orders are paid at the counter: the kitchen starts only once that is recorded.
+    const paying = order.status === OrderStatus.PLACED && status !== OrderStatus.CANCELLED;
+    if (paying && order.source === OrderSource.ONLINE && !paymentMethod) {
+      throw new ConflictError('Record how the customer paid before sending this order to the kitchen');
+    }
+
     const updated = await prisma.$transaction(async tx => {
       // Re-check the status inside the transaction: if two people act at once (or the customer
       // cancels as staff accept), only one wins, so stock and offers are never restored twice.
-      const moved = await tx.order.updateMany({ where: { id, status: order.status }, data: { status } });
+      const moved = await tx.order.updateMany({ where: { id, status: order.status }, data: { status, ...(paying && { paymentMethod }) } });
       if (moved.count === 0) {
         throw new ConflictError('This order was just updated by someone else — refresh and try again');
+      }
+
+      // The whole-order buttons apply to every dish still waiting.
+      const now = new Date();
+      if (status === OrderStatus.READY || status === OrderStatus.COLLECTED) {
+        await tx.orderItem.updateMany({ where: { orderId: id, readyAt: null }, data: { readyAt: now } });
+      }
+      if (status === OrderStatus.COLLECTED) {
+        await tx.orderItem.updateMany({ where: { orderId: id, handedOverAt: null }, data: { handedOverAt: now } });
+      }
+      if (status === OrderStatus.CANCELLED && (await tx.orderItem.count({ where: { orderId: id, handedOverAt: { not: null } } }))) {
+        throw new ConflictError('Part of this order has already been handed over, so it can no longer be cancelled');
       }
 
       // A cancelled order gives its offer redemption back, so a limited
@@ -589,7 +608,9 @@ export class CafeteriaService {
           body:
             status === OrderStatus.CANCELLED
               ? `${updated.orderToken}: ${reason}`
-              : `${updated.orderToken} is now ${status.toLowerCase()}`,
+              : paying
+                ? `Payment received. ${updated.orderToken} is now being prepared`
+                : `${updated.orderToken} is now ${status.toLowerCase()}`,
           data: { orderId: id, status },
         });
       }
@@ -624,7 +645,136 @@ export class CafeteriaService {
     if (order.status !== OrderStatus.READY) {
       throw new ConflictError('Only ready orders can be collected');
     }
-    return this.updateOrderStatus(id, OrderStatus.COLLECTED, actor, { tokenVerified: true });
+    // Only what is ready leaves the counter; anything still cooking stays on the board.
+    const lines = await prisma.orderItem.findMany({ where: { orderId: id } });
+    const untracked = !lines.some(i => i.readyAt);
+    const ready = lines.filter(i => !i.handedOverAt && (untracked || i.readyAt));
+    return this.handOver(id, ready.map(i => i.id), actor);
+  }
+
+  /** The kitchen ticks a single dish as ready, or takes the tick back. */
+  async setItemReady(orderId: string, itemId: string, ready: boolean, actor: { userId: string; role: Role }) {
+    const result = await this.changeItems(orderId, async (tx, order) => {
+      if (order.status === OrderStatus.PLACED) throw new ConflictError('Accept the order first');
+      const moved = await tx.orderItem.updateMany({
+        where: { id: itemId, orderId, handedOverAt: null, readyAt: ready ? null : { not: null } },
+        data: { readyAt: ready ? new Date() : null },
+      });
+      if (moved.count === 0) throw new ConflictError('That dish was just updated by someone else — refresh and try again');
+    });
+    await this.announce(result, actor, ready);
+    return result.order;
+  }
+
+  /** Gives the chosen ready dishes to the customer. Unready ones stay with the kitchen. */
+  async handOver(orderId: string, itemIds: string[], actor: { userId: string; role: Role }) {
+    if (itemIds.length === 0) throw new ConflictError('Nothing is ready to hand over');
+    const result = await this.changeItems(orderId, async tx => {
+      const moved = await tx.orderItem.updateMany({
+        where: { id: { in: itemIds }, orderId, readyAt: { not: null }, handedOverAt: null },
+        data: { handedOverAt: new Date() },
+      });
+      if (moved.count !== new Set(itemIds).size) {
+        throw new ConflictError('Some of those dishes aren’t ready or were already handed over — scan again');
+      }
+    });
+    await this.announce(result, actor, false);
+    return result.order;
+  }
+
+  /**
+   * Changes an order's dishes and then derives the order's status from them. The order row is
+   * locked, so two people acting on different dishes can't both miss that the order is finished.
+   */
+  private async changeItems(
+    orderId: string,
+    change: (tx: Prisma.TransactionClient, order: { status: OrderStatus }) => Promise<void>
+  ) {
+    return prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+      const order = await tx.order.findUnique({ where: { id: orderId } });
+      if (!order) throw new NotFoundError('Order not found');
+      if (isFinalStatus(order.status)) {
+        throw new ConflictError(`This order is already ${order.status.toLowerCase()} and can no longer be changed`);
+      }
+      // An order marked ready before dishes were tracked (or by an older copy of the app) has no
+      // ticks: all of it is ready.
+      if (order.status === OrderStatus.READY && !(await tx.orderItem.count({ where: { orderId, readyAt: { not: null } } }))) {
+        await tx.orderItem.updateMany({ where: { orderId }, data: { readyAt: new Date() } });
+      }
+      await change(tx, order);
+      const waiting = await tx.orderItem.findMany({ where: { orderId, handedOverAt: null } });
+      const status =
+        waiting.length === 0 ? OrderStatus.COLLECTED : waiting.some(i => i.readyAt) ? OrderStatus.READY : OrderStatus.PREPARING;
+      await tx.order.update({ where: { id: orderId }, data: { status } });
+      return { previous: order.status, order: await tx.order.findUniqueOrThrow({ where: { id: orderId }, include: orderInclude }) };
+    });
+  }
+
+  private async announce(
+    { previous, order }: Awaited<ReturnType<CafeteriaService['changeItems']>>,
+    actor: { userId: string; role: Role },
+    becameReady: boolean
+  ) {
+    try {
+      const io = getSocketIO();
+      io.to(`order-${order.id}`).emit('order:status_updated', order);
+      if (order.userId) io.to(`user-${order.userId}`).emit('order:status_updated', order);
+      io.to('cafeteria-staff').emit('order:status_updated', order);
+    } catch {
+      /* socket layer not initialized (e.g. tests) */
+    }
+
+    await afterResponse(async () => {
+      if (becameReady && order.userId) {
+        const waiting = order.orderItems.filter(i => !i.handedOverAt);
+        const names = (ready: boolean) => waiting.filter(i => !!i.readyAt === ready).map(i => i.menuItem.name).join(', ');
+        const cooking = names(false);
+        await notifyUser({
+          userId: order.userId,
+          type: 'ORDER',
+          title: 'Order update',
+          body: cooking
+            ? `${order.orderToken}: ready to collect: ${names(true)}. Still cooking: ${cooking}`
+            : `${order.orderToken} is now ready`,
+          data: { orderId: order.id, status: order.status },
+        });
+      }
+      if (previous !== order.status) {
+        await recordAudit({
+          actorId: actor.userId,
+          action: 'cafeteria_order.status_change',
+          targetType: 'Order',
+          targetId: order.id,
+          metadata: { from: previous, to: order.status },
+        });
+      }
+    });
+  }
+
+  /** What the person handing food over sees after a scan, or after typing the number and PIN. */
+  async findForHandover(proof: { code?: string; orderNumber?: number; pin?: string }) {
+    let orderId = proof.code ? orderIdFromCode(proof.code) : null;
+    if (!proof.code && proof.orderNumber && proof.pin) {
+      const found = await prisma.order.findUnique({ where: { orderNumber: proof.orderNumber }, select: { id: true } });
+      if (found && pickupPin(found.id) === proof.pin) orderId = found.id;
+    }
+    const order = orderId ? await prisma.order.findUnique({ where: { id: orderId }, include: orderInclude }) : null;
+    if (!order) throw new NotFoundError(proof.code ? 'That QR code isn’t a cafeteria order' : 'That order number and PIN don’t match');
+    return {
+      id: order.id,
+      orderToken: order.orderToken,
+      callNumber: order.callNumber,
+      customer: order.user?.name ?? 'Walk-in',
+      status: order.status,
+      items: order.orderItems.map(i => ({
+        id: i.id,
+        name: i.menuItem.name,
+        quantity: i.quantity,
+        ready: !!i.readyAt || (order.status === OrderStatus.READY && !order.orderItems.some(x => x.readyAt)),
+        handedOver: !!i.handedOverAt,
+      })),
+    };
   }
 
   // Reviews

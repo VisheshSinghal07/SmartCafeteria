@@ -21,8 +21,8 @@ import { formatCurrency, humanize } from '../lib/format';
 
 /** Orders still on their way to the student, with the wording shown on the status strip. */
 const IN_PROGRESS: Partial<Record<Order['status'], string>> = {
-  PLACED: 'Received',
-  ACCEPTED: 'Accepted',
+  PLACED: 'Pay at counter',
+  ACCEPTED: 'Preparing',
   PREPARING: 'Preparing',
   READY: 'Ready to collect',
 };

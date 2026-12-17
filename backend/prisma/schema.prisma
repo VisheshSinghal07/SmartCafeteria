@@ -13,6 +13,8 @@ enum Role {
   FACULTY
   CAFETERIA_STAFF
   ADMIN
+  /// Scans the customer's code and hands food over; no other counter access.
+  HANDOVER
 }
 
 enum OrderType {
@@ -271,6 +273,9 @@ model OrderItem {
   menuItemId String   @map("menu_item_id")
   quantity   Int      @default(1)
   unitPrice  Float    @map("unit_price")
+  /// Set when the kitchen marks this line ready, and when it is given to the customer.
+  readyAt      DateTime? @map("ready_at")
+  handedOverAt DateTime? @map("handed_over_at")
 
   order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   menuItem   MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Restrict)

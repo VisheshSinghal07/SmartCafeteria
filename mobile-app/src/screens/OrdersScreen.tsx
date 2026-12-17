@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import { useFocusEffect, useNavigation, useRoute, RouteProp } from '@react-navigation/native';
-import { Check, ReceiptText } from 'lucide-react-native';
+import { Check, Clock, ReceiptText, ShoppingBag } from 'lucide-react-native';
+import QRCode from 'react-native-qrcode-svg';
 import { MainTabParamList, MenuItem, Order } from '../types';
 import { useCartStore } from '../store/cartStore';
 import { cafeteriaService } from '../services/cafeteria.service';
@@ -16,11 +17,11 @@ import { EmptyState, StepProgress } from '../components/Bits';
 import { colors, spacing, Tone } from '../theme';
 import { formatCurrency, formatTime, getErrorMessage } from '../lib/format';
 
-const FLOW: Order['status'][] = ['PLACED', 'ACCEPTED', 'PREPARING', 'READY', 'COLLECTED'];
+const FLOW: Order['status'][] = ['PLACED', 'PREPARING', 'READY', 'COLLECTED'];
 
 const statusLabel: Record<Order['status'], string> = {
-  PLACED: 'Received',
-  ACCEPTED: 'Accepted',
+  PLACED: 'Pay at counter',
+  ACCEPTED: 'Preparing',
   PREPARING: 'Preparing',
   READY: 'Ready to collect',
   COLLECTED: 'Collected',
@@ -28,8 +29,8 @@ const statusLabel: Record<Order['status'], string> = {
 };
 
 const statusTone: Record<Order['status'], Tone> = {
-  PLACED: 'info',
-  ACCEPTED: 'info',
+  PLACED: 'warn',
+  ACCEPTED: 'warn',
   PREPARING: 'warn',
   READY: 'ok',
   COLLECTED: 'neutral',
@@ -176,7 +177,7 @@ export const OrdersScreen: React.FC = () => {
         title={tooLate ? 'Too late to cancel' : cancelError ? 'Couldn’t cancel' : 'Cancel this order?'}
         message={
           tooLate
-            ? `The kitchen has already accepted ${cancelTarget?.orderToken ?? 'this order'}. Ask at the counter if you need help.`
+            ? `${cancelTarget?.orderToken ?? 'This order'} is already paid and being prepared. Ask at the counter if you need help.`
             : cancelError ?? `${cancelTarget?.orderToken ?? ''} will be cancelled. This can’t be undone.`
         }
         confirmLabel={tooLate || cancelError ? undefined : 'Yes, cancel order'}
@@ -250,7 +251,16 @@ interface OrderCardProps {
 }
 
 const OrderCard: React.FC<OrderCardProps> = ({ order, onCancel, onReorder, reordering, onOpenDish, bare }) => {
-  const step = FLOW.indexOf(order.status);
+  const step = FLOW.indexOf(order.status === 'ACCEPTED' ? 'PREPARING' : order.status);
+  // Once some dishes are ready or given, show where each one stands.
+  const lines = order.orderItems ?? [];
+  const split = isActive(order) && lines.some(l => l.readyAt) && lines.some(l => !l.readyAt || l.handedOverAt);
+  const collected = lines.filter(l => l.handedOverAt);
+  const groups = [
+    { title: 'Ready to collect', tone: 'ok' as const, Icon: ShoppingBag, lines: lines.filter(l => l.readyAt && !l.handedOverAt) },
+    { title: 'Still cooking', tone: 'warn' as const, Icon: Clock, lines: lines.filter(l => !l.readyAt && !l.handedOverAt) },
+    { title: 'Collected', tone: 'ink3' as const, Icon: Check, lines: collected },
+  ].filter(g => g.lines.length > 0);
   const content = (
     <>
       <View style={styles.header}>
@@ -266,14 +276,14 @@ const OrderCard: React.FC<OrderCardProps> = ({ order, onCancel, onReorder, reord
             </AppText>
           )}
         </View>
-        <StatusBadge label={statusLabel[order.status]} tone={statusTone[order.status]} />
+        <StatusBadge label={split && order.status === 'READY' ? 'Partly ready' : split && collected.length > 0 ? 'Partly collected' : statusLabel[order.status]} tone={statusTone[order.status]} />
       </View>
 
       {isActive(order) && step >= 0 && (
         <View style={styles.progress}>
           <StepProgress steps={FLOW.length} current={step} />
           <View style={styles.progressLabels}>
-            {['Received', 'Accepted', 'Preparing', 'Ready', 'Collected'].map((label, i) => (
+            {['Pay', 'Preparing', 'Ready', 'Collected'].map((label, i) => (
               <AppText key={label} variant="micro" tone={i === step ? 'ink' : 'ink4'}>
                 {label}
               </AppText>
@@ -282,10 +292,43 @@ const OrderCard: React.FC<OrderCardProps> = ({ order, onCancel, onReorder, reord
         </View>
       )}
 
+      {split && (
+        <View style={styles.split}>
+          <AppText variant="label" tone="ink2">
+            {collected.length} of {lines.length} collected
+          </AppText>
+          <View style={styles.segments}>
+            {lines.map(l => (
+              <View key={l.id} style={[styles.segment, l.handedOverAt ? styles.segmentDone : l.readyAt ? styles.segmentReady : null]} />
+            ))}
+          </View>
+          {groups.map(({ title, tone, Icon, lines: items }) => (
+            <View key={title} style={[styles.groupBox, tone === 'ok' && styles.groupReady, tone === 'warn' && styles.groupCooking]}>
+              <View style={styles.groupHeader}>
+                <Icon size={16} color={colors[tone]} />
+                <AppText variant="label" tone={tone}>
+                  {title}
+                </AppText>
+              </View>
+              {items.map(line => (
+                <AppText key={line.id} variant="bodyMedium" tone={tone === 'ink3' ? 'ink3' : 'ink'}>
+                  {line.quantity}× {line.menuItem.name}
+                </AppText>
+              ))}
+            </View>
+          ))}
+        </View>
+      )}
+
       {order.status === 'READY' && order.pickupPin && (
         <View style={styles.pinBox} accessible accessibilityLabel={`Pickup PIN ${order.pickupPin.split('').join(' ')}`}>
+          {order.handoverCode && (
+            <View style={styles.qr} accessible accessibilityLabel="QR code to show at the counter">
+              <QRCode value={order.handoverCode} size={180} />
+            </View>
+          )}
           <AppText variant="caption" tone="ink2">
-            Tell this PIN at the counter
+            Show this code, or tell this PIN, at the counter
           </AppText>
           <AppText variant="display" style={styles.pin}>
             {order.pickupPin}
@@ -293,9 +336,19 @@ const OrderCard: React.FC<OrderCardProps> = ({ order, onCancel, onReorder, reord
         </View>
       )}
 
-      {isActive(order) && order.status !== 'READY' && (
+      {order.status === 'PLACED' && (
+        <View style={styles.payBox}>
+          <AppText variant="bodyMedium" tone="warn">
+            Pay {formatCurrency(order.totalAmount)} at the counter
+          </AppText>
+          <AppText variant="caption" tone="ink2">
+            Show order {order.orderToken}. We start cooking once it’s paid, and you can cancel until then.
+          </AppText>
+        </View>
+      )}
+      {isActive(order) && order.status !== 'PLACED' && order.status !== 'READY' && (
         <AppText variant="caption" tone="ink3" style={styles.note}>
-          {order.status === 'PLACED' ? 'You can cancel until the kitchen accepts it.' : 'Accepted by the kitchen, so it can’t be cancelled.'}
+          Paid and being prepared, so it can’t be cancelled.
         </AppText>
       )}
 
@@ -313,7 +366,7 @@ const OrderCard: React.FC<OrderCardProps> = ({ order, onCancel, onReorder, reord
       )}
 
       <View style={styles.items}>
-        {order.orderItems?.map(line => (
+        {!split && order.orderItems?.map(line => (
           <Pressable
             key={line.id}
             style={styles.itemRow}
@@ -399,6 +452,17 @@ const styles = StyleSheet.create({
   pinBox: { marginTop: spacing.lg, alignItems: 'center', paddingVertical: spacing.md, borderRadius: 12, backgroundColor: colors.okSoft },
   pin: { fontSize: 44, lineHeight: 52, letterSpacing: 10 },
   older: { marginTop: spacing.lg },
+  payBox: { marginTop: spacing.lg, padding: spacing.md, gap: 2, borderRadius: 12, backgroundColor: colors.warnSoft },
+  split: { marginTop: spacing.lg, gap: spacing.sm },
+  segments: { flexDirection: 'row', gap: 4 },
+  segment: { flex: 1, height: 6, borderRadius: 3, backgroundColor: colors.warnSoft },
+  segmentReady: { backgroundColor: colors.ok },
+  segmentDone: { backgroundColor: colors.lineStrong },
+  groupBox: { padding: spacing.md, gap: 4, borderRadius: 12, backgroundColor: colors.sunken },
+  groupReady: { backgroundColor: colors.okSoft },
+  groupCooking: { backgroundColor: colors.warnSoft },
+  groupHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 },
+  qr: { padding: spacing.md, marginBottom: spacing.sm, borderRadius: 8, backgroundColor: colors.surface },
   totalRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',

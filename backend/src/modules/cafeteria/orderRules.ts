@@ -18,7 +18,8 @@ export const isFinalStatus = (status: OrderStatus) => status === OrderStatus.COL
 export const canTransition = (from: OrderStatus, to: OrderStatus): boolean => {
   if (isFinalStatus(from) || from === to) return false;
   if (to === OrderStatus.CANCELLED) return true;
-  if (from === OrderStatus.PLACED) return to === OrderStatus.ACCEPTED;
+  // Approving sends an order straight to the kitchen; ACCEPTED remains for older copies of the panel.
+  if (from === OrderStatus.PLACED) return to === OrderStatus.ACCEPTED || to === OrderStatus.PREPARING;
   return ORDER_FLOW.indexOf(to) > ORDER_FLOW.indexOf(from);
 };
 

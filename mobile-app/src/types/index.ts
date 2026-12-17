@@ -2,6 +2,7 @@ export type Role =
   | 'STUDENT'
   | 'FACULTY'
   | 'CAFETERIA_STAFF'
+  | 'HANDOVER'
   | 'ADMIN';
 
 export interface User {
@@ -67,6 +68,8 @@ export interface Order {
   orderToken: string;
   /** Sent only to the customer, while the order is ready. */
   pickupPin?: string;
+  /** The value of the QR code; sent with the PIN. */
+  handoverCode?: string;
   cancelledBy?: 'CUSTOMER' | 'COUNTER';
   cancelReason?: string;
   status: 'PLACED' | 'ACCEPTED' | 'PREPARING' | 'READY' | 'COLLECTED' | 'CANCELLED';
@@ -78,6 +81,8 @@ export interface Order {
     id: string;
     quantity: number;
     unitPrice: number;
+    readyAt?: string | null;
+    handedOverAt?: string | null;
     menuItem: MenuItem;
   }>;
 }
@@ -97,6 +102,7 @@ export type RootStackParamList = {
   Auth: undefined;
   Main: undefined;
   MenuDetail: { item: MenuItem };
+  Handover: undefined;
   OrderTrack: { order?: Order };
   Notifications: undefined;
   Sessions: undefined;

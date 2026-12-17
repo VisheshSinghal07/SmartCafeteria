@@ -2,6 +2,7 @@ export type Role =
   | 'STUDENT'
   | 'FACULTY'
   | 'CAFETERIA_STAFF'
+  | 'HANDOVER'
   | 'ADMIN';
 
 export interface User {
@@ -77,6 +78,8 @@ export interface OrderItem {
   menuItemId: string;
   quantity: number;
   unitPrice: number;
+  readyAt?: string | null;
+  handedOverAt?: string | null;
   menuItem?: MenuItem;
 }
 
