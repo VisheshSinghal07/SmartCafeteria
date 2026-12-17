@@ -1,6 +1,6 @@
 import React from 'react';
 import { Outlet } from 'react-router-dom';
-import { Brand } from '../components/common/Sidebar';
+import { Brand } from '../components/common/Brand';
 
 export const AuthLayout: React.FC = () => (
   <div className="min-h-screen bg-canvas grid lg:grid-cols-[1.1fr_1fr]">

@@ -5,7 +5,7 @@ import { ArrowUpRight, BarChart3, RefreshCw, UtensilsCrossed } from 'lucide-reac
 import { cafeteriaService } from '../services/cafeteria.service';
 import { usersService } from '../services/users.service';
 import { analyticsService } from '../services/analytics.service';
-import { CampusAnalytics, Order, User } from '../types';
+import { CafeteriaStats, CampusAnalytics, Order, User } from '../types';
 import { useAuthStore } from '../store/authStore';
 import { Card, CardHeader } from '../components/ui/Card';
 import { Badge } from '../components/ui/Badge';
@@ -20,6 +20,7 @@ const ACTIVE_ORDER_STATUSES: Order['status'][] = ['PLACED', 'ACCEPTED', 'PREPARI
 export const DashboardPage: React.FC = () => {
   const user = useAuthStore(state => state.user);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [stats, setStats] = useState<CafeteriaStats | null>(null);
   const [people, setPeople] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -28,14 +29,16 @@ export const DashboardPage: React.FC = () => {
 
   const fetchData = useCallback(async () => {
     setRefreshing(true);
-    const [ordersRes, peopleRes, analyticsRes] = await Promise.allSettled([
+    const [ordersRes, peopleRes, analyticsRes, statsRes] = await Promise.allSettled([
       cafeteriaService.getOrders(true),
       usersService.getAll(),
       analyticsService.getOverview(14),
+      cafeteriaService.getStats(),
     ]);
     if (ordersRes.status === 'fulfilled') setOrders(ordersRes.value);
     if (peopleRes.status === 'fulfilled') setPeople(peopleRes.value);
     if (analyticsRes.status === 'fulfilled') setAnalytics(analyticsRes.value);
+    if (statsRes.status === 'fulfilled') setStats(statsRes.value);
     setUpdatedAt(new Date());
     setLoading(false);
     setRefreshing(false);
@@ -92,6 +95,12 @@ export const DashboardPage: React.FC = () => {
         <Skeleton className="h-[140px] w-full rounded-xl" />
       ) : (
         <StatGroup>
+          <Stat label="Orders today" value={stats?.today.orders ?? '—'} detail="Not counting cancelled" />
+          <Stat
+            label="Revenue today"
+            value={stats ? formatCurrency(stats.today.revenue) : '—'}
+            detail={stats?.today.demoRevenue ? `${formatCurrency(stats.today.demoRevenue)} of it demo money` : 'Paid orders only'}
+          />
           <Stat
             label="Kitchen queue"
             value={activeOrders.length}
@@ -131,11 +140,11 @@ export const DashboardPage: React.FC = () => {
               {activeOrders.slice(0, 6).map(order => (
                 <TR key={order.id}>
                   <TD className="font-mono text-ink">{order.orderToken}</TD>
-                  <TD className="text-ink">{order.user?.name}</TD>
+                  <TD className="text-ink">{order.user?.name ?? 'Walk-in'}</TD>
                   <TD className="max-w-[260px] truncate">
                     {order.orderItems?.map(i => `${i.quantity}× ${i.menuItem?.name}`).join(', ')}
                   </TD>
-                  <TD>{order.orderType === 'DINE_IN' ? 'Dine in' : 'Pickup'}</TD>
+                  <TD>{order.source === 'COUNTER' ? 'Counter' : order.orderType === 'DINE_IN' ? 'Dine in' : 'Pickup'}</TD>
                   <TD>
                     <Badge tone={orderTone(order.status)}>{orderLabel[order.status]}</Badge>
                   </TD>
@@ -151,18 +160,18 @@ export const DashboardPage: React.FC = () => {
         <Card className="mt-6">
           <CardHeader title="Cafeteria pulse" description="Fourteen-day operational trend, refreshed with the overview." action={<BarChart3 className="w-4 h-4 text-ink-3" />} />
           <div className="grid gap-4 border-t border-line p-5 sm:grid-cols-2">
-            <div><p className="text-[13px] text-ink-3">Orders</p><p className="font-serif text-3xl text-ink mt-1">{analytics.summary.cafeteriaOrders}</p><p className="text-xs text-ink-3 mt-1">Excluding cancelled</p></div>
-            <div><p className="text-[13px] text-ink-3">Cafeteria revenue</p><p className="font-serif text-3xl text-ink mt-1">{formatCurrency(analytics.summary.cafeteriaRevenue)}</p><p className="text-xs text-ink-3 mt-1">Across the selected period</p></div>
+            <div><p className="text-[13px] text-ink-3">Orders</p><p className="font-serif text-3xl text-ink mt-1">{analytics.summary.cafeteriaOrders}</p><p className="text-xs text-ink-3 mt-1">Paid orders, last {analytics.range.days} days</p></div>
+            <div><p className="text-[13px] text-ink-3">Cafeteria revenue</p><p className="font-serif text-3xl text-ink mt-1">{formatCurrency(analytics.summary.cafeteriaRevenue)}</p><p className="text-xs text-ink-3 mt-1">Paid orders, last {analytics.range.days} days</p></div>
           </div>
           <div className="border-t border-line px-5 py-4">
             <div className="flex items-end gap-1 h-32" aria-label="Fourteen-day order trend">
               {analytics.trend.map(day => {
                 const max = Math.max(...analytics.trend.map(item => item.cafeteriaOrders), 1);
                 const total = day.cafeteriaOrders;
-                return <div key={day.date} className="group flex-1 h-full flex flex-col justify-end items-center gap-1" title={`${day.date}: ${total} orders`}><div className="w-full max-w-6 rounded-t bg-ink/70 group-hover:bg-ink transition-colors" style={{ height: `${Math.max(total ? 8 : 2, (total / max) * 100)}%` }} /><span className="text-[9px] text-ink-4 rotate-45 origin-left mt-1">{day.date.slice(5)}</span></div>;
+                return <div key={day.date} className="group flex-1 h-full flex flex-col justify-end items-center gap-1" title={`${day.date}: ${total} orders`}><div className="w-full max-w-6 rounded-t bg-ink/70 group-hover:bg-ink transition-colors" style={{ height: `${Math.max(total ? 8 : 2, (total / max) * 100)}%` }} /><span className="text-[11px] text-ink-4 tabular">{Number(day.date.slice(8))}</span></div>;
               })}
             </div>
-            <div className="flex justify-between mt-5 text-[11px] text-ink-3"><span>Daily orders</span><span>Last {analytics.range.days} days</span></div>
+            <div className="flex justify-between mt-3 text-[11px] text-ink-3"><span>Orders per day, by date</span><span>Last {analytics.range.days} days</span></div>
           </div>
         </Card>
       )}

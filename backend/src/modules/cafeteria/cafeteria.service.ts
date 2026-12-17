@@ -477,7 +477,8 @@ export class CafeteriaService {
     // The order is already saved, so the customer doesn't wait for staff alerts or the audit entry.
     await afterResponse(async () => {
       await Promise.all([
-        notifyRoles([Role.CAFETERIA_STAFF, Role.ADMIN], {
+        // The kitchen needs to hear of new orders; the administrator doesn't.
+        notifyRoles([Role.CAFETERIA_STAFF], {
           type: 'ORDER',
           title: 'New order',
           body: `${order.orderToken} — ${order.orderItems.length} item(s)`,

@@ -13,8 +13,6 @@ import { AuditLogPage } from '../pages/AuditLogPage';
 import { ForgotPasswordPage } from '../pages/ForgotPasswordPage';
 import { ResetPasswordPage } from '../pages/ResetPasswordPage';
 import { VerifyEmailPage } from '../pages/VerifyEmailPage';
-import { NotificationsPage } from '../pages/NotificationsPage';
-import { HistoryPage } from '../pages/HistoryPage';
 
 export const AppRoutes: React.FC = () => {
   return (
@@ -42,10 +40,8 @@ export const AppRoutes: React.FC = () => {
             <Route path="/cafeteria" element={<CafeteriaPage />} />
           </Route>
 
-          {/* Shared Settings */}
+          {/* Settings */}
           <Route path="/settings" element={<SettingsPage />} />
-          <Route path="/notifications" element={<NotificationsPage />} />
-          <Route path="/history" element={<HistoryPage />} />
         </Route>
       </Route>
 

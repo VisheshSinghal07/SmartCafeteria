@@ -7,7 +7,7 @@ import { Avatar } from '../ui/Feedback';
 
 const itemStyle = 'w-full flex items-center gap-2.5 h-9 px-2.5 rounded-lg text-sm text-ink-2 hover:bg-sunken hover:text-ink';
 
-/** Everything cafe staff need besides the cafeteria screen itself, in place of a sidebar. */
+/** Who is signed in, and signing out. Cafe staff also reach their settings from here. */
 export const AccountMenu: React.FC = () => {
   const { user, logout } = useAuthStore();
   const [open, setOpen] = useState(false);
@@ -38,14 +38,17 @@ export const AccountMenu: React.FC = () => {
             <p className="text-[13px] font-medium text-ink truncate">{user?.name}</p>
             <p className="text-xs text-ink-3">{user?.role ? roleLabel[user.role] : ''}</p>
           </div>
-          {location.pathname !== '/cafeteria' && (
+          {/* The administrator has tabs for these. */}
+          {user?.role !== 'ADMIN' && location.pathname !== '/cafeteria' && (
             <Link to="/cafeteria" className={itemStyle}>
               <UtensilsCrossed className="w-4 h-4" strokeWidth={1.75} /> Back to orders
             </Link>
           )}
-          <Link to="/settings" className={itemStyle}>
-            <Settings className="w-4 h-4" strokeWidth={1.75} /> Settings
-          </Link>
+          {user?.role !== 'ADMIN' && (
+            <Link to="/settings" className={itemStyle}>
+              <Settings className="w-4 h-4" strokeWidth={1.75} /> Settings
+            </Link>
+          )}
           <button onClick={logout} className={itemStyle}>
             <LogOut className="w-4 h-4" strokeWidth={1.75} /> Sign out
           </button>

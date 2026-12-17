@@ -1,23 +1,26 @@
 import { OrderStatus } from '@prisma/client';
 import { prisma } from '../../config/db';
 
-const dayKey = (date: Date) => date.toISOString().slice(0, 10);
+// The server runs on the campus clock, so these are campus days.
+const dayKey = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
 export class AnalyticsService {
   async getOverview(days: number) {
     const end = new Date();
     const start = new Date(end);
-    start.setUTCHours(0, 0, 0, 0);
-    start.setUTCDate(start.getUTCDate() - (days - 1));
+    start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - (days - 1));
 
     const orders = await prisma.order.findMany({
-      where: { createdAt: { gte: start }, status: { not: OrderStatus.CANCELLED } },
+      where: { createdAt: { gte: start }, // Only paid orders: not ones still waiting at the counter, nor cancelled ones.
+      status: { notIn: [OrderStatus.CANCELLED, OrderStatus.PLACED] } },
       select: { createdAt: true, totalAmount: true },
     });
 
     const trend = Array.from({ length: days }, (_, index) => {
       const date = new Date(start);
-      date.setUTCDate(start.getUTCDate() + index);
+      date.setDate(start.getDate() + index);
       return { date: dayKey(date), cafeteriaOrders: 0, cafeteriaRevenue: 0 };
     });
     const byDay = new Map(trend.map(item => [item.date, item]));

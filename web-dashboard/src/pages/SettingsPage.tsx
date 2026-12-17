@@ -96,19 +96,10 @@ export const SettingsPage: React.FC = () => {
 
   return (
     <div className="max-w-3xl">
-      <PageHeader eyebrow="Administration" title="Settings" description="Your account and cafeteria preferences." />
+      <PageHeader eyebrow="Administration" title="Settings" description="When the cafeteria takes orders." />
 
       <div className="space-y-6">
-        <Card>
-          <CardHeader title="Your account" description="Contact an administrator to change these details." />
-          <CardBody className="grid sm:grid-cols-2 gap-4">
-            <Input label="Name" value={user?.name ?? ''} disabled readOnly />
-            <Input label="Email" value={user?.email ?? ''} disabled readOnly />
-            <Input label="Phone" value={user?.phone ?? '—'} disabled readOnly />
-            <Input label="Role" value={user ? roleLabel[user.role] : ''} disabled readOnly />
-          </CardBody>
-        </Card>
-
+        {!user?.emailVerifiedAt && user?.verificationRequired && (
         <Card>
           <CardHeader title="Email ownership" description="A verified address protects account recovery and order notifications." />
           <CardBody className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -119,6 +110,7 @@ export const SettingsPage: React.FC = () => {
             {!user?.emailVerifiedAt && user?.verificationRequired && <Button size="sm" variant="secondary" isLoading={resendingVerification} onClick={async () => { setResendingVerification(true); try { await authService.resendVerification(); toast.success('A fresh verification link is on its way'); } catch (err) { toast.error(getErrorMessage(err, 'Couldn’t send a verification link.')); } finally { setResendingVerification(false); } }}>Resend link</Button>}
           </CardBody>
         </Card>
+        )}
 
         {!draft ? (
           <Skeleton className="h-64 w-full rounded-xl" />
@@ -134,7 +126,7 @@ export const SettingsPage: React.FC = () => {
 
             <div className="flex items-center justify-between gap-3">
               <p className="text-[13px] text-ink-3">
-                {changedKeys.length > 0 ? `${changedKeys.length} unsaved change${changedKeys.length === 1 ? '' : 's'}` : 'Fields you can’t edit are greyed out.'}
+                {changedKeys.length > 0 ? `${changedKeys.length} unsaved change${changedKeys.length === 1 ? '' : 's'}` : 'No unsaved changes.'}
               </p>
               <Button onClick={save} isLoading={saving} disabled={changedKeys.length === 0}>
                 Save changes
