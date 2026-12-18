@@ -21,8 +21,9 @@ const envSchema = z
     JWT_EXPIRES_IN: z.string().default('1h'),
     JWT_REFRESH_EXPIRES_IN: z.string().default('30d'),
 
-    RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900000),
-    RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(100),
+    // Per signed-in user (per IP before sign-in): 120 changes (orders, cancels, status updates) a minute.
+    RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
+    RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(120),
 
     // Comma-separated list of allowed browser/app origins for CORS.
     // Left unset in development to keep local Expo/Vite ports frictionless.

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { cafeteriaController } from './cafeteria.controller';
 import { authenticate, authenticateOptional, requireRoles, requireVerifiedEmail } from '../../middleware/authGuard';
 import { validate } from '../../middleware/validate';
+import { handoverLimiter } from '../../middleware/rateLimiter';
 import {
   createMenuItemSchema,
   updateMenuItemSchema,
@@ -66,7 +67,7 @@ router.post('/orders/:id/items/:itemId/cancel', requireRoles(Role.CAFETERIA_STAF
 
 // Handing food over, by scanning the customer's QR code
 const handoverRoles = requireRoles(Role.HANDOVER, Role.CAFETERIA_STAFF, Role.ADMIN);
-router.post('/handover/lookup', handoverRoles, validate(handoverLookupSchema), cafeteriaController.lookupHandover);
-router.post('/handover', handoverRoles, validate(handoverSchema), cafeteriaController.handOver);
+router.post('/handover/lookup', handoverRoles, handoverLimiter, validate(handoverLookupSchema), cafeteriaController.lookupHandover);
+router.post('/handover', handoverRoles, handoverLimiter, validate(handoverSchema), cafeteriaController.handOver);
 
 export const cafeteriaRoutes = router;

@@ -1,4 +1,4 @@
-import bcrypt from 'bcryptjs';
+import bcrypt from 'bcrypt';
 import { Prisma, Role } from '@prisma/client';
 import { prisma } from '../../config/db';
 import { ConflictError, NotFoundError } from '../../utils/errors';
